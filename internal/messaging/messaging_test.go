@@ -2,13 +2,18 @@ package messaging
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/VBCDX/dispatch/internal/bus"
+	"github.com/VBCDX/dispatch/internal/store"
 )
 
 func newHub(t *testing.T) *Hub {
@@ -105,5 +110,65 @@ func TestNewMessageValidation(t *testing.T) {
 		if err != tc.want {
 			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
 		}
+	}
+}
+
+type archiveFunc func(context.Context, store.ArchivedMessage) (bool, error)
+
+func (f archiveFunc) ArchiveMessage(ctx context.Context, m store.ArchivedMessage) (bool, error) {
+	return f(ctx, m)
+}
+
+// An archiver consumer made before per-message subjects (one filter,
+// ws.*.msg) is updated in place on the next start, and then archives
+// messages on both subjects: the ones still on the old subject and the new
+// ones. The webhook matcher's consumer takes the same filters.
+func TestArchiverUpgradesItsConsumerToPerMessageSubjects(t *testing.T) {
+	h := newHub(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := h.js.CreateConsumer(ctx, bus.MessagesStream, jetstream.ConsumerConfig{
+		Durable: archiverName, FilterSubject: "ws.*.msg", AckPolicy: jetstream.AckExplicitPolicy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := NewMessage("org_1", "ws_a", Author{Kind: "agent", ID: "ag_1", Label: "a"}, "old subject", nil, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(old)
+	if _, err := h.js.Publish(ctx, legacySubject("ws_a"), data); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, h, "ws_a", "new subject")
+
+	got := make(chan string, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- h.RunArchiver(ctx, archiveFunc(func(_ context.Context, m store.ArchivedMessage) (bool, error) {
+			got <- m.Body
+			return true, nil
+		}))
+	}()
+	seen := map[string]bool{}
+	for len(seen) < 2 {
+		select {
+		case b := <-got:
+			seen[b] = true
+		case err := <-done:
+			t.Fatalf("archiver stopped: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("archived %v, want both subjects", seen)
+		}
+	}
+	if !seen["old subject"] || !seen["new subject"] {
+		t.Fatalf("archived %v", seen)
+	}
+	info, err := h.js.Consumer(ctx, bus.MessagesStream, archiverName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := info.CachedInfo().Config.FilterSubjects; !slices.Equal(f, bus.MessageSubjects()) {
+		t.Fatalf("archiver filters = %v, want %v", f, bus.MessageSubjects())
 	}
 }

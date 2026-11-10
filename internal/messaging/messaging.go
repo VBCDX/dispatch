@@ -58,6 +58,12 @@ var (
 	ErrBadUTF8     = errors.New("body is not valid UTF-8")
 	ErrPayload     = fmt.Errorf("payload must be a JSON object or array of at most %d bytes", MaxPayloadBytes)
 	ErrBadThread   = errors.New("thread_id is not a message ID")
+	// ErrThreadNotFound: thread_id names no message in this org and
+	// workspace.
+	ErrThreadNotFound = errors.New("thread_id names no message in this workspace")
+	// ErrThreadNotRoot: thread_id names a reply. A reply goes to the
+	// thread's first message, never to another reply.
+	ErrThreadNotRoot = errors.New("thread_id names a reply; use the thread's first message")
 )
 
 // Author is who wrote a message.
@@ -126,8 +132,22 @@ func ValidID(id string) bool {
 	return true
 }
 
-// Subject is where a workspace's messages are published.
-func Subject(workspaceID string) string { return "ws." + workspaceID + ".msg" }
+// Subject is where a message is published: one subject per message, so a
+// thread's root is found by its ID (Hub.Lookup) without a scan. Both IDs
+// are ValidID, so each is one subject token.
+func Subject(workspaceID, messageID string) string {
+	return legacySubject(workspaceID) + "." + messageID
+}
+
+// legacySubject is where every message of a workspace was published before
+// per-message subjects. Those messages stay in the stream
+// until they age out, so every reader of messages takes both.
+func legacySubject(workspaceID string) string { return "ws." + workspaceID + ".msg" }
+
+// workspaceMessages is every message subject of one workspace.
+func workspaceMessages(workspaceID string) []string {
+	return []string{legacySubject(workspaceID), Subject(workspaceID, "*")}
+}
 
 // filter is every subject of one workspace.
 func filter(workspaceID string) string { return "ws." + workspaceID + ".>" }
@@ -148,6 +168,9 @@ type Hub struct {
 	b   *bus.Bus
 	js  jetstream.JetStream
 	log *slog.Logger
+
+	mu sync.Mutex
+	st jetstream.Stream // the messages stream, once loaded
 }
 
 // NewHub wraps the bus.
@@ -159,8 +182,8 @@ func NewHub(b *bus.Bus, log *slog.Logger) *Hub {
 // encoded message. It returns once JetStream has the message; delivery to
 // connected agents is pushed from the stream.
 func (h *Hub) Publish(ctx context.Context, m Message) (uint64, []byte, error) {
-	if !ValidID(m.WorkspaceID) {
-		return 0, nil, fmt.Errorf("messaging: invalid workspace ID %q", m.WorkspaceID)
+	if !ValidID(m.WorkspaceID) || !ValidID(m.ID) {
+		return 0, nil, fmt.Errorf("messaging: invalid workspace or message ID %q/%q", m.WorkspaceID, m.ID)
 	}
 	data, err := json.Marshal(m)
 	if err != nil {
@@ -170,11 +193,122 @@ func (h *Hub) Publish(ctx context.Context, m Message) (uint64, []byte, error) {
 	if m.Author.From != "" {
 		hdr.Set(authorFromHeader, m.Author.From)
 	}
-	ack, err := h.js.PublishMsg(ctx, &nats.Msg{Subject: Subject(m.WorkspaceID), Data: data, Header: hdr})
+	ack, err := h.js.PublishMsg(ctx, &nats.Msg{Subject: Subject(m.WorkspaceID, m.ID), Data: data, Header: hdr})
 	if err != nil {
 		return 0, nil, err
 	}
 	return ack.Sequence, data, nil
+}
+
+// Lookup finds message id of orgID's workspace in the stream, by its own
+// subject: one stream read, no SQL. found is false when the stream has no
+// such message there: it never existed, it is in another workspace or org,
+// it has aged out (bus.MessagesMaxAge), or it was published before
+// per-message subjects. The caller checks the archive for the last two.
+func (h *Hub) Lookup(ctx context.Context, orgID, workspaceID, id string) (m Message, found bool, err error) {
+	if !ValidID(workspaceID) || !ValidID(id) {
+		return Message{}, false, nil
+	}
+	st, err := h.stream(ctx)
+	if err != nil {
+		return Message{}, false, err
+	}
+	raw, err := st.GetLastMsgForSubject(ctx, Subject(workspaceID, id))
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return Message{}, false, nil
+	}
+	if err != nil {
+		return Message{}, false, fmt.Errorf("messaging: lookup %s: %w", id, err)
+	}
+	if err := json.Unmarshal(raw.Data, &m); err != nil {
+		return Message{}, false, fmt.Errorf("messaging: lookup %s: %w", id, err)
+	}
+	// The subject already scopes it to the workspace; a workspace belongs
+	// to one org, but check what the message itself says too.
+	if m.ID != id || m.OrgID != orgID || m.WorkspaceID != workspaceID {
+		return Message{}, false, nil
+	}
+	return m, true, nil
+}
+
+func (h *Hub) stream(ctx context.Context) (jetstream.Stream, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.st != nil {
+		return h.st, nil
+	}
+	st, err := h.js.Stream(ctx, bus.MessagesStream)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: messages stream: %w", err)
+	}
+	h.st = st
+	return st, nil
+}
+
+// Stored is one message read back from the stream, with its sequence.
+type Stored struct {
+	Seq     uint64
+	Message Message
+}
+
+// MaxHistory is the most messages History returns at once.
+const MaxHistory = 200
+
+// History returns up to limit of a workspace's messages with a stream
+// sequence after afterSeq, oldest first, straight from the stream (so it
+// never lags the archive). A caller pages with the last Seq it got.
+// Messages older than the stream's retention (bus.MessagesMaxAge) are gone.
+func (h *Hub) History(ctx context.Context, workspaceID string, afterSeq uint64, limit int) ([]Stored, error) {
+	if !ValidID(workspaceID) {
+		return nil, errors.New("messaging: invalid workspace ID")
+	}
+	limit = min(max(limit, 1), MaxHistory)
+	cons, err := h.js.CreateConsumer(ctx, bus.MessagesStream, jetstream.ConsumerConfig{
+		FilterSubjects:    workspaceMessages(workspaceID),
+		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:       afterSeq + 1,
+		AckPolicy:         jetstream.AckNonePolicy,
+		MemoryStorage:     true,
+		InactiveThreshold: 30 * time.Second,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: history consumer: %w", err)
+	}
+	name := cons.CachedInfo().Name
+	defer func() {
+		// Best effort: the inactive threshold removes it otherwise.
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = h.js.DeleteConsumer(dctx, bus.MessagesStream, name)
+	}()
+	want := min(int(cons.CachedInfo().NumPending), limit)
+	out := make([]Stored, 0, want)
+	for len(out) < want {
+		batch, err := cons.Fetch(want-len(out), jetstream.FetchMaxWait(2*time.Second))
+		if err != nil {
+			return nil, err
+		}
+		got := 0
+		for m := range batch.Messages() {
+			got++
+			meta, err := m.Metadata()
+			if err != nil {
+				return nil, err
+			}
+			var msg Message
+			if err := json.Unmarshal(m.Data(), &msg); err != nil {
+				return nil, fmt.Errorf("messaging: stored message %d: %w", meta.Sequence.Stream, err)
+			}
+			out = append(out, Stored{Seq: meta.Sequence.Stream, Message: msg})
+		}
+		if err := batch.Error(); err != nil {
+			return nil, err
+		}
+		if got == 0 {
+			break
+		}
+	}
+	return out, nil
 }
 
 // Event is a live receipt or presence change in a workspace, for the web
@@ -421,12 +555,12 @@ const archiverName = "archiver"
 // waits for it.
 func (h *Hub) RunArchiver(ctx context.Context, st Archiver) error {
 	cons, err := h.js.CreateOrUpdateConsumer(ctx, bus.MessagesStream, jetstream.ConsumerConfig{
-		Durable:       archiverName,
-		FilterSubject: "ws.*.msg",
-		DeliverPolicy: jetstream.DeliverAllPolicy,
-		AckPolicy:     jetstream.AckExplicitPolicy,
-		AckWait:       time.Minute,
-		MaxAckPending: 1000,
+		Durable:        archiverName,
+		FilterSubjects: bus.MessageSubjects(),
+		DeliverPolicy:  jetstream.DeliverAllPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
+		AckWait:        time.Minute,
+		MaxAckPending:  1000,
 	})
 	if err != nil {
 		return fmt.Errorf("messaging: archiver consumer: %w", err)

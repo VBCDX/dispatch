@@ -21,17 +21,17 @@ func TestUserCreateCommand(t *testing.T) {
 	var out bytes.Buffer
 	ctx := context.Background()
 
-	err := userCmd(ctx, []string{"create", "--email", "Ty@Example.com", "--name", "Ty", "--password-stdin"},
+	err := userCmd(ctx, []string{"create", "--email", "Alex@Example.com", "--name", "Alex", "--password-stdin"},
 		strings.NewReader("correct horse battery\n"), &out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "created ty@example.com") {
+	if !strings.Contains(out.String(), "created alex@example.com") {
 		t.Fatalf("output %q", out.String())
 	}
 
 	st := storetest.Open(t, b)
-	_, hash, err := st.LocalCredentials(ctx, "ty@example.com")
+	_, hash, err := st.LocalCredentials(ctx, "alex@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestUserCreateCommand(t *testing.T) {
 	}
 
 	for name, args := range map[string][]string{
-		"duplicate":    {"create", "--email", "ty@example.com", "--password-stdin"},
+		"duplicate":    {"create", "--email", "alex@example.com", "--password-stdin"},
 		"no email":     {"create", "--password-stdin"},
 		"bad email":    {"create", "--email", "not-an-email", "--password-stdin"},
 		"no create":    {"delete"},
@@ -154,6 +154,31 @@ func TestHelpPrintsUsageWithoutServing(t *testing.T) {
 	}
 }
 
+// The release job checks every binary's `--version` against the tag
+// (.forgejo/workflows/ci.yml), and the installer reads it after an install.
+func TestVersionPrintsTheStampedVersionWithoutServing(t *testing.T) {
+	ctx := context.Background()
+	serve := func(context.Context) error {
+		t.Fatal("the server started")
+		return nil
+	}
+	old := version
+	t.Cleanup(func() { version = old })
+	version = "1.2.3-rc.1"
+	for _, arg := range []string{"version", "--version"} {
+		var out bytes.Buffer
+		if err := run(ctx, []string{arg}, strings.NewReader(""), &out, serve); err != nil {
+			t.Fatalf("dispatch %s: %v", arg, err)
+		}
+		if out.String() != "dispatch 1.2.3-rc.1\n" {
+			t.Fatalf("dispatch %s printed %q, want %q", arg, out.String(), "dispatch 1.2.3-rc.1\n")
+		}
+	}
+	if old != "0.0.0-dev" {
+		t.Errorf("an unstamped build's version is %q, want 0.0.0-dev", old)
+	}
+}
+
 func TestSeedCommandLoadsOnce(t *testing.T) {
 	b := storetest.Backends(t)[0]
 	t.Setenv("DATABASE_URL", b.URL)
@@ -201,5 +226,16 @@ func TestSeedIfEmptyOnlySeedsAnEmptyDatabase(t *testing.T) {
 	}
 	if n, _ := empty.CountOrgs(ctx); n != 2 {
 		t.Fatalf("empty database has %d orgs after seeding, want the 2 demo orgs", n)
+	}
+}
+
+// startLink names the mode in its errors, so a misconfigured control-plane
+// mode reads as such in the service log.
+func TestStartLinkErrorsNameControlPlaneMode(t *testing.T) {
+	dir := t.TempDir()
+	lc := &config.Link{Addr: "127.0.0.1:0", CertFile: dir + "/none.crt", KeyFile: dir + "/none.key"}
+	_, err := startLink(context.Background(), lc, nil, make(chan error, 1), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil || !strings.HasPrefix(err.Error(), "control-plane mode: ") {
+		t.Fatalf("startLink with no certificate = %v, want a %q error", err, "control-plane mode: ")
 	}
 }

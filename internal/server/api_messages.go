@@ -250,7 +250,11 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), agentPublishTimeout)
 	defer cancel()
-	seq, _, err := s.hub.Publish(ctx, m)
+	seq, err := s.publishMessage(ctx, m)
+	if status, code, ok := threadRefusal(err); ok {
+		writeError(w, status, code, err.Error())
+		return
+	}
 	if err != nil {
 		s.log.Error("publish failed", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "send failed; try again")

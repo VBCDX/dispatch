@@ -13,7 +13,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.AuthMode != AuthLocal || c.ListenAddr != ":8080" || c.DatabaseURL != "sqlite://data/dispatch.db" ||
+	if c.AuthMode != AuthLocal || c.ListenAddr != "127.0.0.1:8080" || c.DatabaseURL != "sqlite://data/dispatch.db" ||
 		c.NATSStoreDir != "data/nats" || c.SessionTTL != 24*time.Hour || c.SecureCookies() ||
 		c.Origin() != "http://localhost:8080" || c.GAMeasurementID != "" {
 		t.Fatalf("unexpected defaults: %+v", c)
@@ -189,6 +189,57 @@ func TestSuiteApps(t *testing.T) {
 	for _, bad := range []string{"Dispatch", "=https://x.example", "Dispatch=", "Dispatch=dispatch.example.com", "Dispatch=http://dispatch.example.com", "Dispatch=javascript:alert(1)"} {
 		if _, err := load(env(map[string]string{"SUITE_APPS": bad})); err == nil || !strings.Contains(err.Error(), "SUITE_APPS") {
 			t.Errorf("SUITE_APPS=%q accepted (err %v)", bad, err)
+		}
+	}
+}
+
+// Control-plane mode (E2b) is all four settings or none, and the control URL is the
+// tunnel listener's https://host:port.
+func TestControlPlaneModeSettings(t *testing.T) {
+	full := map[string]string{
+		"VBCDX_LINK_ADDR":    "0.0.0.0:8443",
+		"VBCDX_SERVICE_CERT": "/etc/dispatch/link.crt",
+		"VBCDX_SERVICE_KEY":  "/etc/dispatch/link.key",
+		"VBCDX_CONTROL_URL":  "https://10.0.5.92:8443/",
+	}
+	c, err := load(env(full))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Link == nil || c.Link.Addr != "0.0.0.0:8443" || c.Link.CertFile != "/etc/dispatch/link.crt" ||
+		c.Link.KeyFile != "/etc/dispatch/link.key" || c.Link.ControlURL.String() != "https://10.0.5.92:8443" {
+		t.Fatalf("link = %+v", c.Link)
+	}
+	if c, err := load(env(nil)); err != nil || c.Link != nil {
+		t.Fatalf("off by default: %+v %v", c.Link, err)
+	}
+	for k := range full {
+		part := map[string]string{}
+		for kk, v := range full {
+			if kk != k {
+				part[kk] = v
+			}
+		}
+		if _, err := load(env(part)); err == nil || !strings.Contains(err.Error(), "control-plane mode needs all of VBCDX_LINK_ADDR") {
+			t.Errorf("without %s: %v", k, err)
+		}
+	}
+	for _, bad := range []struct{ k, v string }{
+		{"VBCDX_LINK_ADDR", "8443"},
+		{"VBCDX_CONTROL_URL", "http://cp:8443"},
+		{"VBCDX_CONTROL_URL", "vbcdx+https://cp:8443?auth=mtls"},
+		{"VBCDX_CONTROL_URL", "https://cp:8443/control/v1"},
+		{"VBCDX_CONTROL_URL", "https://cp:8443?x=1"},
+		{"VBCDX_CONTROL_URL", "https://u:p@cp:8443"},
+		{"VBCDX_CONTROL_URL", "https://"},
+	} {
+		m := map[string]string{}
+		for k, v := range full {
+			m[k] = v
+		}
+		m[bad.k] = bad.v
+		if _, err := load(env(m)); err == nil {
+			t.Errorf("%s=%q: accepted", bad.k, bad.v)
 		}
 	}
 }

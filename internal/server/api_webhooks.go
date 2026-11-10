@@ -598,7 +598,12 @@ func (s *Server) handleListenerCall(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), agentPublishTimeout)
 	defer cancel()
-	if _, _, err := s.hub.Publish(ctx, m); err != nil {
+	_, err = s.publishMessage(ctx, m)
+	if status, code, ok := threadRefusal(err); ok {
+		answer(status, code, err.Error())
+		return
+	}
+	if err != nil {
 		s.log.Error("listener: publish failed", "listener", l.ID, "err", err)
 		answer(http.StatusServiceUnavailable, "unavailable", "could not post the message; try again")
 		return

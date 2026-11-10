@@ -145,9 +145,14 @@ func (s *Server) Handler() http.Handler {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})
 
-	mux.HandleFunc("GET /agent/v1/ws", s.handleAgentWS)
-	mux.HandleFunc("GET /agent/v1/me", s.handleAgentMe)
-	mux.HandleFunc("POST /agent/v1/messages", s.handleAgentSend)
+	// In control-plane mode (cfg.Link) agents come through vbcdx-control on the link
+	// listener, with the control plane as the one sign-in, so
+	// Dispatch's own agent tokens open nothing.
+	if s.cfg.Link == nil {
+		mux.HandleFunc("GET /agent/v1/ws", s.handleAgentWS)
+		mux.HandleFunc("GET /agent/v1/me", s.handleAgentMe)
+		mux.HandleFunc("POST /agent/v1/messages", s.handleAgentSend)
+	}
 	mux.HandleFunc("/agent/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})

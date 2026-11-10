@@ -94,7 +94,7 @@ func (h *harness) signedInClient(email string) *http.Client {
 func TestWebSocketPublishReceive(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthLocal, nil)
-		c := h.signedInClient("ty@example.com")
+		c := h.signedInClient("alex@example.com")
 		sub, pub := h.mustDialWS(c), h.mustDialWS(c)
 
 		sub.send(wsIn{Op: "sub", Subject: "room.*"})
@@ -164,7 +164,7 @@ func TestWebSocketNeedsSession(t *testing.T) {
 
 func TestWebSocketRefusesCrossOrigin(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
-	c := h.signedInClient("ty@example.com")
+	c := h.signedInClient("alex@example.com")
 	_, res, err := h.dialWS(c, http.Header{"Origin": {"https://evil.example"}})
 	if err == nil || res == nil || res.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin dial: err=%v; want 403", err)
@@ -176,7 +176,7 @@ func TestWebSocketRefusesCrossOrigin(t *testing.T) {
 
 func TestWebSocketClosesOnSignOut(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
-	c := h.signedInClient("ty@example.com")
+	c := h.signedInClient("alex@example.com")
 	other := h.mustDialWS(h.signedInClient("other@example.com"))
 	ws := h.mustDialWS(c)
 	ws.send(wsIn{Op: "sub", Subject: "x"})
@@ -197,7 +197,7 @@ func TestWebSocketClosesOnSignOut(t *testing.T) {
 
 func TestWebSocketRejectsBadFrames(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
-	ws := h.mustDialWS(h.signedInClient("ty@example.com"))
+	ws := h.mustDialWS(h.signedInClient("alex@example.com"))
 	ctx := context.Background()
 	_ = ws.conn.Write(ctx, websocket.MessageText, []byte("not json"))
 	ws.expect("error")

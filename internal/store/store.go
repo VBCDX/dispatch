@@ -14,12 +14,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
 	_ "modernc.org/sqlite"             // registers the "sqlite" driver
@@ -64,7 +68,7 @@ func Open(ctx context.Context, rawURL string) (*Store, error) {
 	}
 	if err := s.db.PingContext(ctx); err != nil {
 		s.db.Close()
-		return nil, fmt.Errorf("store: connect %s: %w", s.dialect, err)
+		return nil, fmt.Errorf("store: connect %s: %w", s.dialect, redactDSN(err))
 	}
 	if err := s.migrate(ctx); err != nil {
 		s.db.Close()
@@ -78,7 +82,7 @@ func open(rawURL string) (*Store, error) {
 	case strings.HasPrefix(rawURL, "postgres://"), strings.HasPrefix(rawURL, "postgresql://"):
 		db, err := sql.Open("pgx", rawURL)
 		if err != nil {
-			return nil, fmt.Errorf("store: %w", err)
+			return nil, fmt.Errorf("store: %w", redactDSN(err))
 		}
 		return &Store{db: db, dialect: Postgres}, nil
 	case strings.HasPrefix(rawURL, "sqlite://"):
@@ -90,7 +94,12 @@ func open(rawURL string) (*Store, error) {
 			return nil, errors.New("store: sqlite URL has no file path")
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			return nil, fmt.Errorf("store: create sqlite directory: %w", err)
+			// Not the path: it comes from DATABASE_URL or DATA_DIR.
+			var pe *fs.PathError
+			if errors.As(err, &pe) {
+				err = pe.Err
+			}
+			return nil, fmt.Errorf("store: create the sqlite directory (DATABASE_URL / DATA_DIR): %w", err)
 		}
 		q := url.Values{}
 		for _, p := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)"} {
@@ -556,3 +565,31 @@ func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 	return tx.Commit()
 }
+
+// pgx's parse error quotes the connection string and its cause (password
+// masking can miss a malformed one: a raw @ or / plus a bad % escape leaves a
+// fragment of it), and its connect error names the user and database.
+// redactDSN never passes a parse error's text through, and rewrites the
+// connect form; the error chain is kept either way.
+var dsnQuoted = regexp.MustCompile("failed to connect to `[^`]*`")
+
+func redactDSN(err error) error {
+	var pe *pgconn.ParseConfigError
+	if errors.As(err, &pe) {
+		return &redactedError{msg: "DATABASE_URL is not a valid URL", err: err}
+	}
+	msg := err.Error()
+	clean := dsnQuoted.ReplaceAllString(msg, "failed to connect to the database in DATABASE_URL")
+	if clean == msg {
+		return err
+	}
+	return &redactedError{msg: clean, err: err}
+}
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }

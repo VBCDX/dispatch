@@ -208,9 +208,9 @@ func TestNoSilentSignInAfterSignOut(t *testing.T) {
 
 func TestLocalSignOutAlsoBlocksSilentSignIn(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthBoth, nil)
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 	c := h.client()
-	me := decode[meResponse](t, h.login(c, "ty@example.com", testPassword))
+	me := decode[meResponse](t, h.login(c, "alex@example.com", testPassword))
 	h.logout(c, me.CSRFToken)
 	if h.authConfig(c).SilentSignIn {
 		t.Fatal("silent_sign_in = true after signing out of a local account")

@@ -6,3 +6,13 @@ node_modules/
 !.env.example
 *.log
 .DS_Store
+# Runtime data. DATA_DIR defaults to data/ next to the source (README's
+# `./dispatch`): the SQLite DB (accounts, password hashes, sessions, ID
+# tokens) and the JetStream store (message content). Never commit it.
+/data/
+*.db
+*.db-wal
+*.db-shm
+# The release job's build outputs (.forgejo/workflows/ci.yml, release).
+/bin/
+/npm/

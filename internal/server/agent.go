@@ -175,7 +175,10 @@ func (s *Server) agentSend(ctx context.Context, k accessKey, in sendIn) (messagi
 	}
 	pctx, cancel := context.WithTimeout(ctx, agentPublishTimeout)
 	defer cancel()
-	seq, _, err := s.hub.Publish(pctx, m)
+	seq, err := s.publishMessage(pctx, m)
+	if status, code, ok := threadRefusal(err); ok {
+		return messaging.Message{}, 0, &agentRefusal{status: status, code: code, msg: err.Error()}
+	}
 	return m, seq, err
 }
 
@@ -287,12 +290,25 @@ type agentConn struct {
 	// stopping is closed by shut: the handler stops delivering at once,
 	// without waiting for the agent to answer the close handshake.
 	stopping chan struct{}
+	// shutDone is closed once shut's close handshake has ended and the
+	// socket is closed (within agentShutBound).
+	shutDone chan struct{}
 
 	mu          sync.Mutex
 	closeCode   websocket.StatusCode
 	closeReason string
 	expiry      *time.Timer // re-checks when a token stops working
 }
+
+// agentShutBound is how long a shut socket can stay open. The library's
+// close handshake (coder/websocket close.go) waits up to 5 s to write the
+// close frame and up to 5 s more for the agent's answer, then closes the
+// socket. An agent that has stopped reading holds the write lock with a
+// frame the server can't finish, so the close frame never goes out: the
+// socket is closed when the first 5 s run out, which also ends that write.
+// Either way delivery, sends and the token stop at once (stopping); only
+// the socket and its goroutines live on until then.
+const agentShutBound = 10 * time.Second
 
 // shut ends the connection with code and reason; the first call wins.
 // It sends a close frame, so the agent learns why. (Cancelling a read's
@@ -306,7 +322,10 @@ func (c *agentConn) shut(code websocket.StatusCode, reason string) {
 	c.mu.Unlock()
 	if first {
 		close(c.stopping)
-		go c.conn.Close(code, reason)
+		go func() {
+			c.conn.Close(code, reason)
+			close(c.shutDone)
+		}()
 	}
 }
 
@@ -437,6 +456,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	c := &agentConn{
 		srv: s, key: k, access: a, conn: conn, out: make(chan []byte, agentSendQueue),
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), stopping: make(chan struct{}),
+		shutDone: make(chan struct{}),
 	}
 	if old := s.agents.claim(c); old != nil {
 		old.shut(closeReplaced, "replaced by a newer connection")
@@ -526,13 +546,27 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// writeLoop writes queued frames until the connection ends. It doesn't
+// stop at a shut itself, and needs no check for one: shut's close frame
+// is already waiting for the library's write lock (one per socket, handed
+// to waiters in order), so it goes out as soon as the frame being written
+// ends, and every write after it fails. At most one more queued frame can
+// slip in first. It reaches an agent that is being cut off anyway, and is
+// sent again on its next connection, since it is never acknowledged.
+// TestReplacedSocketGetsItsCloseCodeMidWrite counts that no queued frame
+// follows a shut mid-write. (A ctx cancelled without a shut means the socket
+// is already closing, so those writes fail.)
 func (c *agentConn) writeLoop() {
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
 		case frame := <-c.out:
-			wctx, cancel := context.WithTimeout(c.ctx, wsWriteTimeout)
+			// Not under c.ctx: the handler cancels it as soon as shut has
+			// started the close handshake, and a cancelled write context
+			// makes the library hard-close the socket mid-frame, so the
+			// client never sees shut's close code (4409 on a replace).
+			wctx, cancel := context.WithTimeout(context.Background(), wsWriteTimeout)
 			err := c.conn.Write(wctx, websocket.MessageText, frame)
 			cancel()
 			if err != nil {

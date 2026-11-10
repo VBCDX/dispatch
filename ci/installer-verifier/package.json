@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "The service installer's release verifier, vendored for the contract test in ci.yml"
+}

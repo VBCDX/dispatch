@@ -11,6 +11,8 @@ import (
 	"golang.org/x/term"
 )
 
+var errPasswordsDiffer = errors.New("passwords do not match")
+
 // readPassword reads from stdin when asked to (or when stdin is not a
 // terminal), and otherwise prompts twice without echo.
 func readPassword(stdin io.Reader, stdout io.Writer, fromStdin bool) (string, error) {
@@ -35,7 +37,7 @@ func readPassword(stdin io.Reader, stdout io.Writer, fromStdin bool) (string, er
 		return "", err
 	}
 	if string(first) != string(second) {
-		return "", errors.New("passwords do not match")
+		return "", errPasswordsDiffer
 	}
 	return string(first), nil
 }

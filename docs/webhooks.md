@@ -153,9 +153,9 @@ sent to agents. On the Webhooks tab only admins see it.
 | Status | Meaning |
 |---|---|
 | 202 | Accepted: `{"message_id": "msg_…", "trk": "trk_…"}` |
-| 400 | The body isn't a valid message (empty text, bad payload or thread) |
+| 400 | The body isn't a valid message (empty text, bad payload, a malformed `thread_id`, or one that names a reply rather than a thread's first message) |
 | 401 | Missing, wrong or stale signature |
-| 404 | No such listener (or it was deleted). Not recorded. |
+| 404 | No such listener (or it was deleted). Not recorded. Also a `thread_id` that names no message in the listener's workspace; that call is recorded. |
 | 410 | The listener is paused |
 | 413 | The body is over 64 KiB |
 | 429 | More than 120 calls to this listener in a minute (signed or not), with `Retry-After`. Not recorded. |

@@ -197,3 +197,90 @@ func TestLoadRacingInvalidateIsNotCached(t *testing.T) {
 		t.Errorf("err = %v: a load that raced an invalidation was cached", err)
 	}
 }
+
+// A lookup after Invalidate must not join a load that started before it: that
+// load may have read the row before the change Invalidate announces (a revoke),
+// and joining it would answer with the old access. A revoke's
+// re-check joined the rotate's earlier load and the socket stayed open.
+func TestLookupAfterInvalidateDoesNotJoinAnEarlierLoad(t *testing.T) {
+	var loads atomic.Int32
+	read := make(chan struct{})
+	gate := make(chan struct{})
+	c := NewMemory(func(context.Context, string, string, time.Time) (store.AgentAccess, error) {
+		if loads.Add(1) == 1 {
+			close(read) // the row was read before the revoke
+			<-gate
+			return store.AgentAccess{AgentID: "ag_1"}, nil
+		}
+		return store.AgentAccess{}, store.ErrNotFound // revoked
+	}, nil)
+	defer close(gate)
+
+	first := make(chan error, 1)
+	go func() { _, err := c.Get(context.Background(), "a", "w"); first <- err }()
+	<-read
+	c.Invalidate(func(store.AgentAccess) bool { return true }) // the revoke commits
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := c.Get(ctx, "a", "w"); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("err = %v, want ErrUnauthenticated: the lookup joined a load from before the invalidation", err)
+	}
+	if n := loads.Load(); n != 2 {
+		t.Errorf("loads = %d, want 2 (the later lookup loads on its own)", n)
+	}
+}
+
+// When the load from before an Invalidate finishes, it leaves the newer load's
+// in-flight slot alone, so lookups keep sharing that newer load.
+func TestStaleLoadKeepsTheNewerInflightSlot(t *testing.T) {
+	var loads atomic.Int32
+	gate1, gate2 := make(chan struct{}), make(chan struct{})
+	started := make(chan int32, 2)
+	c := NewMemory(func(context.Context, string, string, time.Time) (store.AgentAccess, error) {
+		n := loads.Add(1)
+		started <- n
+		if n == 1 {
+			<-gate1
+		} else {
+			<-gate2
+		}
+		return store.AgentAccess{AgentID: "ag_1"}, nil
+	}, nil)
+
+	first := make(chan error, 1)
+	go func() { _, err := c.Get(context.Background(), "a", "w"); first <- err }()
+	<-started
+	c.Invalidate(func(store.AgentAccess) bool { return true })
+	second := make(chan error, 1)
+	go func() { _, err := c.Get(context.Background(), "a", "w"); second <- err }()
+	select {
+	case n := <-started:
+		if n != 2 {
+			t.Fatalf("load %d started, want the second", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the lookup after Invalidate joined the earlier load instead of starting its own")
+	}
+	close(gate1)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	cl := c.inflight[key{"a", "w"}]
+	c.mu.Unlock()
+	if cl == nil {
+		t.Error("the stale load cleared the newer load's in-flight slot")
+	}
+	close(gate2)
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	// The newer load belongs to the current generation, so it was cached.
+	if _, err := c.Get(context.Background(), "a", "w"); err != nil {
+		t.Fatal(err)
+	}
+	if n := loads.Load(); n != 2 {
+		t.Errorf("loads = %d, want 2: the post-Invalidate load wasn't cached", n)
+	}
+}

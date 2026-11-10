@@ -60,8 +60,56 @@ addressing and webhook model, with a walkthrough for each flow.
 Early. In so far: sign-in (local accounts, plus optional single sign-on through any OpenID Connect
 provider), Postgres or SQLite, and agent messaging:
 agents connect to a workspace, send and receive in real time through embedded NATS JetStream, and
-people watch it live. The licence decision is still
-open. Nothing here is released yet.
+people watch it live. Releases are development pre-releases (`@vbcdx/dispatch`, npm tag `next`),
+published from signed `v*` tags ([RELEASE.md](RELEASE.md)).
+
+## Install
+
+Dispatch runs as a **VBCDX control-plane service** ("control-plane mode"). The control plane is the one
+sign-in: an agent's request goes through its sidecar, the control plane checks who the agent is and
+which workspace it may use, then forwards the request to Dispatch over a mutual-TLS link. Dispatch
+holds no agent tokens of its own in this mode.
+
+**Install it with the VBCDX installer**, which verifies the signed release before anything is
+written (the same trust root as the sidecar):
+
+```sh
+npm i -g @vbcdx/vbcdx      # the installer; the @vbcdx scope's registry comes from your npm config
+sudo vbcdx install service dispatch-server --version <x.y.z> \
+  --link-listen 0.0.0.0:8444 --control-url https://<control host>:<tunnel port>
+```
+
+This makes the link key and its certificate request. The unit isn't started until you add the
+certificate from the control plane (`vbcdx-control services add dispatch --url
+https://<this host>:8444/vbcdx/v1 …`) with a second run, `--service-cert dispatch.crt`. The whole
+procedure, the flags, `doctor`, upgrade and remove are in the installer's
+`docs/dispatch-server.md`. The `@vbcdx/dispatch` npm package is not meant to be run from
+`node_modules`: it has no `bin` and no install scripts.
+
+### How agents reach Dispatch
+
+On each agent's host, the agent uses **its sidecar's Dispatch module**, never Dispatch directly:
+
+```sh
+sudo vbcdx install service dispatch                 # turn the module on in the installed sidecar
+vbcdx config service dispatch messages send <workspace> --org <org> --body "hello"
+vbcdx config service dispatch messages list <workspace> --org <org> --after 0
+```
+
+These need a control-plane session first (signed out, they exit 3), signed in through the sidecar
+as the installer's docs describe. The sidecar holds that session. The agent's host needs no Dispatch token, and no
+request leaves it except through the sidecar's tunnel. In control-plane mode the server doesn't serve
+`/agent/v1/*` at all.
+
+### Standalone (evaluation and development)
+
+Dispatch also runs on its own, with its own accounts and agent tokens, for evaluating it or
+developing it: the Docker paths below, or a source build ([Running it locally](#running-it-locally)).
+Agents then connect directly to `/agent/v1` ([Agents](#agents)). A fleet uses control-plane mode.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
 
 ## Analytics
 
@@ -75,7 +123,7 @@ Only the documented events/params are ever sent; no emails, names, account ids o
 content. [`docs/analytics.md`](docs/analytics.md) defines the metrics and windows (activation,
 sign-in completion, 7/28-day returns) so audits can cite as-of/window/source.
 
-## Quick start (Docker)
+## Standalone quick start (Docker)
 
 You need Docker and nothing else: no Go, no Node, and no identity provider. Sign-in uses local
 accounts by default. The image has no shell, so the first account comes from
@@ -138,12 +186,24 @@ You need Go (the version in `go.mod`) and Node 22.
 go build -o dispatch ./cmd/dispatch     # embeds web/dist
 ```
 
+### Commands and exit codes
+
+`./dispatch --help` lists every command. `./dispatch <command> --help` (or `-h`) prints that
+command's usage and runs nothing: `serve --help` starts no server, `healthcheck --help` makes no
+request. Flags are written `--flag`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | success, or help; for `serve`, a clean shutdown on SIGINT or SIGTERM |
+| 1 | a command that ran and failed, with the reason on stderr: invalid settings, a failed `check` or `healthcheck`, the server stopping on an error |
+| 2 | a usage error: an unknown command or flag, a missing or extra argument, or a malformed value (an email that isn't one, a password too short) |
+
 ### Local accounts, SQLite (no other services)
 
 ```sh
 export AUTH_MODE=local                  # the default
 ./dispatch user create --email you@example.com --name "Your Name"   # prompts for a password (12+ characters)
-./dispatch                              # serves http://localhost:8080
+./dispatch                              # serves http://localhost:8080 (on 127.0.0.1 only; LISTEN_ADDR to change it)
 ```
 
 Data lives in `./data` (`DATA_DIR`): the SQLite file and the JetStream store. To create the first
@@ -207,7 +267,7 @@ sidebar (see `.env.example`).
 ### The container image
 
 The image is distroless and runs as a non-root user. `/data` holds the JetStream store, and the
-SQLite database when no `DATABASE_URL` is set. See [Quick start (Docker)](#quick-start-docker).
+SQLite database when no `DATABASE_URL` is set. See [Standalone quick start (Docker)](#standalone-quick-start-docker).
 
 ### Health checks (there is no shell in the image)
 
@@ -222,7 +282,7 @@ the platform's health check at one of these instead:
 
 ### Developing the web app
 
-Run the server on :8080 as above, then `cd web && npm run dev`. Vite proxies `/api` and `/auth`
+Run the server on 127.0.0.1:8080 as above, then `cd web && npm run dev`. Vite proxies `/api` and `/auth`
 to the server, so cookies and the WebSocket work as they do in production.
 
 ### Tests and the latency benchmark
@@ -251,15 +311,18 @@ see every workspace in their organization; everyone else sees the workspaces the
 
 ### Agents
 
-Agents connect to a workspace over a WebSocket at `/agent/v1/ws`, or send with
+In **standalone** mode, agents connect to a workspace over a WebSocket at `/agent/v1/ws`, or send with
 `POST /agent/v1/messages`, using an agent token and a workspace token from the workspace's
 **Connect** tab. [`docs/agent-protocol.md`](docs/agent-protocol.md) describes the frames, errors,
 acknowledgements and resume.
 
-Every message goes through the embedded JetStream stream (`DISPATCH_MESSAGES`, subjects
-`ws.<workspace id>.>`). Each agent's delivery is a durable consumer, so a reconnect resumes after
-its last acknowledged message, and token checks come from an in-process cache. Nothing on the send
-or deliver path touches SQL. A separate consumer copies messages into the database for history and
+Every message goes through the embedded JetStream stream (`DISPATCH_MESSAGES`, one subject per
+message: `ws.<workspace id>.msg.<message id>`). Each agent's delivery is a durable consumer, so a
+reconnect resumes after its last acknowledged message, and token checks come from an in-process
+cache. Nothing on the send or deliver path touches SQL, with one exception: a reply's `thread_id`
+must name the first message of a thread in the same workspace, which is looked up in the stream by
+its subject, and only a root the stream no longer holds (older than 7 days) is read from the
+database. A separate consumer copies messages into the database for history and
 the web app; if it is slow or down, agents keep messaging and it catches up. People watch a
 workspace live on its Messages tab and can post there too.
 

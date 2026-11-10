@@ -1129,3 +1129,22 @@ func (s *Store) GetNotifications(ctx context.Context, orgID, userID string) (Not
 	st, err := s.GetOrgSettings(ctx, orgID)
 	return st.Notifications, err
 }
+
+// MessageThreadRoot looks message id up in the archive, scoped to orgID's
+// workspace: found is false when the archive has no such message there.
+// root is the thread it replies to, "" for a message that starts one (or
+// stands alone). The send path calls it only when the stream doesn't have
+// the message (messaging.Hub.Lookup), so it is off the hot path.
+func (s *Store) MessageThreadRoot(ctx context.Context, orgID, workspaceID, id string) (root string, found bool, err error) {
+	var r sql.NullString
+	err = s.db.QueryRowContext(ctx, s.q(
+		`SELECT thread_root_id FROM messages WHERE id = ? AND org_id = ? AND workspace_id = ?`),
+		id, orgID, workspaceID).Scan(&r)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return r.String, true, nil
+}

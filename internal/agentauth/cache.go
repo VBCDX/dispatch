@@ -54,6 +54,7 @@ type entry struct {
 
 type call struct {
 	done   chan struct{}
+	gen    uint64 // the Invalidate generation it started in; later lookups don't join an older one
 	access store.AgentAccess
 	err    error
 }
@@ -110,11 +111,13 @@ func (c *Memory) Get(ctx context.Context, agentHash, wsHash string) (store.Agent
 		}
 		delete(c.negative, k)
 	}
+	// A load that started before the last Invalidate may have read the row
+	// before the change it announced (a revoke): don't answer from it.
 	cl, ok := c.inflight[k]
-	if !ok {
-		cl = &call{done: make(chan struct{})}
+	if !ok || cl.gen != c.gen {
+		cl = &call{done: make(chan struct{}), gen: c.gen}
 		c.inflight[k] = cl
-		go c.fill(k, cl, c.gen)
+		go c.fill(k, cl)
 	}
 	c.mu.Unlock()
 
@@ -128,13 +131,16 @@ func (c *Memory) Get(ctx context.Context, agentHash, wsHash string) (store.Agent
 
 // fill loads a pair for the first time. It runs detached from any one
 // caller's context, so a caller giving up does not fail the others.
-func (c *Memory) fill(k key, cl *call, gen uint64) {
+func (c *Memory) fill(k key, cl *call) {
+	gen := cl.gen
 	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 	defer cancel()
 	a, err := c.load(ctx, k.agent, k.ws, c.now())
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.inflight, k)
+	if c.inflight[k] == cl { // a newer load may have taken the slot
+		delete(c.inflight, k)
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		err = ErrUnauthenticated

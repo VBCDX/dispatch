@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,6 +17,8 @@ import (
 	"github.com/VBCDX/dispatch/internal/agentclient"
 	"github.com/VBCDX/dispatch/internal/store"
 	"github.com/VBCDX/dispatch/internal/store/storetest"
+
+	"github.com/coder/websocket"
 )
 
 // The demo data's Release train workspace in Acme Corp: Dana (Owner) and
@@ -79,10 +82,23 @@ func (h *harness) dialAgent(c connectJSON) *agentclient.Client {
 	return a
 }
 
+// wsEventWait bounds a single frame read on a loaded CI runner. Tests that
+// depend on replay or a replacement order the event first (the ack floor is
+// visible; the replacement's ready frame has arrived), so this only has to
+// survive a slow Postgres subtest, not hide a frame that never comes.
+const wsEventWait = 30 * time.Second
+
 // next reads frames until one has op (skipping others), or fails.
 func next(t testing.TB, a *agentclient.Client, op string) agentclient.Frame {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return nextWithin(t, a, op, 5*time.Second)
+}
+
+// nextWithin is next with a caller-set bound. The read cannot be retried
+// after a deadline: the client closes the socket on a cancelled read.
+func nextWithin(t testing.TB, a *agentclient.Client, op string, within time.Duration) agentclient.Frame {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	for {
 		f, err := a.Next(ctx)
@@ -165,6 +181,26 @@ type messagesResponse struct {
 	Messages []messageJSON     `json:"messages"`
 	Agents   []agentMemberJSON `json:"agents"`
 	CanPost  bool              `json:"can_post"`
+}
+
+// waitAgent polls the workspace's agent view until match is true. That view
+// carries the durable consumer's ack floor (AckedSeq) and whether the
+// membership still has a live socket (Online).
+func (h *harness) waitAgent(t testing.TB, p person, wsID, agentID string, match func(agentMemberJSON) bool) agentMemberJSON {
+	t.Helper()
+	deadline := time.Now().Add(wsEventWait)
+	for {
+		got := decode[messagesResponse](t, h.get(p.c, "/api/v1/orgs/org_acme/workspaces/"+wsID+"/messages", http.StatusOK))
+		for _, a := range got.Agents {
+			if a.AgentID == agentID && match(a) {
+				return a
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent %s did not reach the expected state; last view: %+v", agentID, got.Agents)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // Two agents in one workspace exchange messages, a person sees them live
@@ -328,10 +364,16 @@ func TestAgentReconnectResumesFromLastAck(t *testing.T) {
 		if err := reader.Ack(ctx, seqs[2]); err != nil { // acks m0..m2 at once
 			t.Fatal(err)
 		}
-		// The ack is stored before the socket's feed stops, so a crash
-		// right after it still counts it.
-		time.Sleep(100 * time.Millisecond)
+		// Reconnect only once the server has seen this socket go away. No
+		// separate wait for the ack floor: the read loop handles the ack
+		// frame before it sees the socket close (one goroutine, TCP order),
+		// Feed.Stop waits for queued acks to be stored, and the membership
+		// goes offline only after Stop returns. So !Online implies the ack
+		// is stored. (A wait for it here survived -count=20 when dropped.)
 		reader.CloseNow()
+		h.waitAgent(t, dana, relWS, readerT.Agent.ID, func(a agentMemberJSON) bool {
+			return !a.Online
+		})
 
 		// Sent while the reader is away.
 		h.agentPost(senderT, map[string]string{"body": "m5"})
@@ -342,7 +384,7 @@ func TestAgentReconnectResumesFromLastAck(t *testing.T) {
 		}
 		var bodies []string
 		for range 3 {
-			f := next(t, reader, "msg")
+			f := nextWithin(t, reader, "msg", wsEventWait)
 			bodies = append(bodies, f.Message.Body)
 			if f.Seq <= seqs[2] {
 				t.Fatalf("an acknowledged message came again: %+v", f)
@@ -442,12 +484,134 @@ func TestNewerAgentConnectionReplacesOlder(t *testing.T) {
 		a := h.enroll(h.person("u_dana"), relWS, "twin")
 		first := h.dialAgent(a)
 		second := h.dialAgent(a)
-		if code := closedWith(t, first, 3*time.Second); code != int(closeReplaced) {
+		// The replacement is acknowledged once the second socket's ready
+		// frame arrives (dialAgent waits for it). Give the resulting close
+		// a load-tolerant bound instead of a short fixed deadline.
+		if code := closedWith(t, first, wsEventWait); code != int(closeReplaced) {
 			t.Errorf("close code = %d, want %d", code, closeReplaced)
 		}
 		h.agentPost(a, map[string]string{"body": "still here"})
-		if f := next(t, second, "msg"); f.Message.Body != "still here" {
+		if f := nextWithin(t, second, "msg", wsEventWait); f.Message.Body != "still here" {
 			t.Errorf("second got %+v", f)
+		}
+	})
+}
+
+// liveAgent is the server's socket for an agent (there is one per
+// membership; relWS gives each enrolled agent one).
+func (h *harness) liveAgent(t testing.TB, agentID string) *agentConn {
+	t.Helper()
+	for _, c := range h.srv.agents.all() {
+		if c.access.AgentID == agentID {
+			return c
+		}
+	}
+	t.Fatalf("no live socket for agent %s", agentID)
+	return nil
+}
+
+// stallWrites sends 30 KB messages to the workspace until the server's
+// write to c blocks: its agent isn't reading, so once the socket buffers
+// are full, frames pile up in c.out and stay there. It sizes the load from
+// what the queue shows rather than a fixed count, so larger socket buffers
+// can't leave the write unblocked. It returns how many messages it sent
+// and how many frames were still queued (never written) when it stopped.
+func (h *harness) stallWrites(t testing.TB, sender connectJSON, c *agentConn) (sent, queued int) {
+	t.Helper()
+	body := strings.Repeat("x", 30_000)
+	const minQueued, settle = 8, 300 * time.Millisecond
+	for sent < agentSendQueue/2 {
+		if res := h.agentPost(sender, map[string]string{"body": body}); res.StatusCode != http.StatusCreated {
+			t.Fatalf("send = %d", res.StatusCode)
+		}
+		sent++
+		if len(c.out) < minQueued {
+			continue
+		}
+		// Delivery is pushed from the stream, so the queue can still be
+		// filling; wait until it holds still with nothing left to come.
+		deadline := time.Now().Add(wsEventWait)
+		for last := -1; ; {
+			n := len(c.out)
+			if n == last {
+				return sent, n
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("send queue never settled (last %d frames)", n)
+			}
+			last = n
+			time.Sleep(settle)
+		}
+	}
+	t.Fatalf("the write never blocked after %d messages of %d bytes (queue %d)", sent, len(body), len(c.out))
+	return
+}
+
+// A replaced socket gets its 4409 even when a frame is still being written to
+// it: the server must not abort that write (a hard close, no close frame) when
+// the old handler stops. And once shut, the server writes none of the frames
+// still queued: the agent gets the close next, and those messages come again
+// on its next connection.
+func TestReplacedSocketGetsItsCloseCodeMidWrite(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
+		h := seededHarness(t, b)
+		dana := h.person("u_dana")
+		senderT, readerT := h.enroll(dana, relWS, "bulk-sender"), h.enroll(dana, relWS, "stalled")
+		first := h.dialAgent(readerT)
+		sent, queued := h.stallWrites(t, senderT, h.liveAgent(t, readerT.Agent.ID))
+		second := h.dialAgent(readerT)
+		defer second.CloseNow()
+
+		ctx, cancel := context.WithTimeout(context.Background(), wsEventWait)
+		defer cancel()
+		got := 0
+		for {
+			f, err := first.Next(ctx)
+			if err != nil {
+				if code := agentclient.CloseStatus(err); code != int(closeReplaced) {
+					t.Errorf("close code = %d (%v), want %d (the in-flight write was aborted)", code, err, closeReplaced)
+				}
+				break
+			}
+			if f.Op == "msg" {
+				got++
+			}
+		}
+		if want := sent - queued; got != want {
+			t.Errorf("the replaced socket got %d messages, want %d: %d sent, %d still queued at the replace", got, want, sent, queued)
+		}
+	})
+}
+
+// A revoked agent that has stopped reading can't take a close frame (the
+// server's write to it never finishes), so its socket is closed when the
+// close handshake gives up: within agentShutBound.
+func TestRevokedStalledAgentIsClosedWithinBound(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
+		h := seededHarness(t, b)
+		dana := h.person("u_dana")
+		senderT, readerT := h.enroll(dana, relWS, "bulk-sender"), h.enroll(dana, relWS, "deaf")
+		h.dialAgent(readerT) // never read
+		c := h.liveAgent(t, readerT.Agent.ID)
+		h.stallWrites(t, senderT, c)
+
+		start := time.Now()
+		h.post(dana, "/api/v1/orgs/org_acme/workspaces/"+relWS+"/agents/"+readerT.Agent.ID+"/token/revoke", nil, http.StatusOK)
+		select {
+		case <-c.shutDone:
+			t.Logf("stalled socket closed %s after the revoke", time.Since(start).Round(time.Millisecond))
+		case <-time.After(agentShutBound):
+			t.Fatalf("stalled socket still open %s after the revoke", agentShutBound)
+		}
+		if c.closeCode != closeUnauthenticated {
+			t.Errorf("shut code = %d, want %d", c.closeCode, closeUnauthenticated)
+		}
+		// Closed means a write fails at once; an open socket would make it
+		// wait for the stalled write's lock until the context runs out.
+		wctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := c.conn.Write(wctx, websocket.MessageText, []byte("{}")); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("write after the shut = %v, want the socket closed", err)
 		}
 	})
 }

@@ -25,13 +25,13 @@ const testPassword = "correct horse battery"
 func TestLocalSignInWhoAmISignOut(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthLocal, nil)
-		u := h.createUser("ty@example.com", testPassword)
+		u := h.createUser("alex@example.com", testPassword)
 		c := h.client()
 
 		if _, status := h.me(c); status != http.StatusUnauthorized {
 			t.Fatalf("me before sign-in = %d, want 401", status)
 		}
-		res := h.login(c, "  TY@Example.com ", testPassword)
+		res := h.login(c, "  ALEX@Example.com ", testPassword)
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("login = %d", res.StatusCode)
 		}
@@ -46,7 +46,7 @@ func TestLocalSignInWhoAmISignOut(t *testing.T) {
 		}
 
 		me, status := h.me(c)
-		if status != http.StatusOK || me.User.ID != u.ID || me.User.Email != "ty@example.com" ||
+		if status != http.StatusOK || me.User.ID != u.ID || me.User.Email != "alex@example.com" ||
 			me.Method != "local" || me.SessionStartedAt.IsZero() || me.CSRFToken == "" {
 			t.Fatalf("me = %d %+v", status, me)
 		}
@@ -73,7 +73,7 @@ func TestLocalSignInWhoAmISignOut(t *testing.T) {
 
 func TestLocalSignInFailures(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 	c := h.client()
 
 	for name, tc := range map[string]struct {
@@ -81,10 +81,10 @@ func TestLocalSignInFailures(t *testing.T) {
 		header http.Header
 		want   int
 	}{
-		"wrong password": {map[string]string{"email": "ty@example.com", "password": "wrong password!"}, nil, 401},
+		"wrong password": {map[string]string{"email": "alex@example.com", "password": "wrong password!"}, nil, 401},
 		"unknown email":  {map[string]string{"email": "nobody@example.com", "password": testPassword}, nil, 401},
 		"empty":          {map[string]string{"email": "", "password": ""}, nil, 400},
-		"extra fields":   {map[string]any{"email": "ty@example.com", "password": testPassword, "admin": true}, nil, 400},
+		"extra fields":   {map[string]any{"email": "alex@example.com", "password": testPassword, "admin": true}, nil, 400},
 	} {
 		res := h.do(c, http.MethodPost, "/api/auth/login", tc.body, tc.header)
 		if res.StatusCode != tc.want {
@@ -113,7 +113,7 @@ func TestLocalSignInFailures(t *testing.T) {
 // be stored as a multi-KiB bucket.
 func TestOverlongEmailIsRejected(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 	c := h.client()
 
 	overlong := strings.Repeat("a", 300) + "@example.com"
@@ -155,31 +155,31 @@ func TestFailedSignInsAreRateLimited(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.behindProxy()
 	h.fastBackoff()
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 	c := h.client()
 	const attacker, owner = "203.0.113.9", "198.51.100.7"
 	for i := 0; i < accountFailLimit; i++ {
-		if res := h.loginFrom(c, "ty@example.com", "not the password", attacker); res.StatusCode != http.StatusUnauthorized {
+		if res := h.loginFrom(c, "alex@example.com", "not the password", attacker); res.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("failure %d = %d, want 401", i, res.StatusCode)
 		}
 	}
-	res := h.loginFrom(c, "TY@example.com", testPassword, attacker)
+	res := h.loginFrom(c, "ALEX@example.com", testPassword, attacker)
 	if res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" {
 		t.Fatalf("after %d failures the same client got %d (Retry-After %q); want 429",
 			accountFailLimit, res.StatusCode, res.Header.Get("Retry-After"))
 	}
 
 	start := time.Now()
-	if res := h.loginFrom(h.client(), "ty@example.com", testPassword, owner); res.StatusCode != http.StatusOK {
+	if res := h.loginFrom(h.client(), "alex@example.com", testPassword, owner); res.StatusCode != http.StatusOK {
 		t.Fatalf("the owner from another address got %d; failures elsewhere must not lock them out", res.StatusCode)
 	}
 	if took := time.Since(start); took < 300*time.Millisecond {
 		t.Fatalf("the owner's sign-in took %v; after %d failures the account must be slowed down", took, accountFailLimit)
 	}
-	if d := h.srv.accountBackoff.Delay("acct:ty@example.com"); d != 0 {
+	if d := h.srv.accountBackoff.Delay("acct:alex@example.com"); d != 0 {
 		t.Fatalf("a successful sign-in left a %v delay on the account", d)
 	}
-	if res := h.loginFrom(c, "ty@example.com", testPassword, attacker); res.StatusCode != http.StatusTooManyRequests {
+	if res := h.loginFrom(c, "alex@example.com", testPassword, attacker); res.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("the limited client got %d after the owner signed in; want still 429", res.StatusCode)
 	}
 
@@ -197,12 +197,12 @@ func TestSuccessfulSignInKeepsTheAddressCount(t *testing.T) {
 	h.behindProxy()
 	h.fastBackoff()
 	h.srv.addressLimiter = auth.NewLimiter(3, failWindow)
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 	h.createUser("other@example.com", testPassword)
 	c := h.client()
 	const office = "198.51.100.20"
 	for i := 0; i < 2; i++ {
-		if res := h.loginFrom(c, "ty@example.com", "not the password", office); res.StatusCode != http.StatusUnauthorized {
+		if res := h.loginFrom(c, "alex@example.com", "not the password", office); res.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("failure %d = %d, want 401", i, res.StatusCode)
 		}
 	}
@@ -210,7 +210,7 @@ func TestSuccessfulSignInKeepsTheAddressCount(t *testing.T) {
 	if res := h.loginFrom(c, "other@example.com", testPassword, office); res.StatusCode != http.StatusOK {
 		t.Fatalf("correct password = %d, want 200", res.StatusCode)
 	}
-	if res := h.loginFrom(c, "ty@example.com", "not the password", office); res.StatusCode != http.StatusUnauthorized {
+	if res := h.loginFrom(c, "alex@example.com", "not the password", office); res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("third failure = %d, want 401", res.StatusCode)
 	}
 	if res := h.loginFrom(c, "other@example.com", testPassword, office); res.StatusCode != http.StatusTooManyRequests {
@@ -218,7 +218,7 @@ func TestSuccessfulSignInKeepsTheAddressCount(t *testing.T) {
 	}
 	// The account's own counters did yield to the correct password: the
 	// owner is not locked out from another address.
-	if res := h.loginFrom(c, "ty@example.com", testPassword, "198.51.100.21"); res.StatusCode != http.StatusOK {
+	if res := h.loginFrom(c, "alex@example.com", testPassword, "198.51.100.21"); res.StatusCode != http.StatusOK {
 		t.Fatalf("the owner from another address got %d; want 200", res.StatusCode)
 	}
 }
@@ -251,9 +251,9 @@ func TestForgedClientAddressDoesNotEvadeLimits(t *testing.T) {
 				h.behindProxy()
 			}
 			h.fastBackoff()
-			h.createUser("ty@example.com", testPassword)
+			h.createUser("alex@example.com", testPassword)
 			c := h.client()
-			body := map[string]string{"email": "ty@example.com", "password": "not the password"}
+			body := map[string]string{"email": "alex@example.com", "password": "not the password"}
 			for i := 0; i < accountFailLimit; i++ {
 				if res := h.do(c, http.MethodPost, "/api/auth/login", body, tc.header(i)); res.StatusCode != http.StatusUnauthorized {
 					t.Fatalf("failure %d = %d, want 401", i, res.StatusCode)
@@ -299,10 +299,10 @@ func TestSlowDownDoesNotHoldConnections(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.behindProxy()
 	h.srv.accountBackoff = auth.NewBackoff(0, delay, delay, failWindow)
-	h.srv.accountBackoff.Fail("acct:ty@example.com")
+	h.srv.accountBackoff.Fail("acct:alex@example.com")
 	const perAddress, total = 2, 5
 	h.srv.waiting = auth.NewWaiting(perAddress, total)
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 
 	check := func(results []attempt, maxWaited int) []attempt {
 		t.Helper()
@@ -328,7 +328,7 @@ func TestSlowDownDoesNotHoldConnections(t *testing.T) {
 	// From many addresses at once: at most total wait.
 	out := make(chan attempt)
 	for i := 0; i < 20; i++ {
-		go h.tryLogin("ty@example.com", "not the password", fmt.Sprintf("198.51.100.%d", i+1), out)
+		go h.tryLogin("alex@example.com", "not the password", fmt.Sprintf("198.51.100.%d", i+1), out)
 	}
 	var results []attempt
 	for i := 0; i < 20; i++ {
@@ -343,11 +343,11 @@ func TestSlowDownDoesNotHoldConnections(t *testing.T) {
 	// From one address at once: at most perAddress wait, and the owner at
 	// another address is not shut out by them.
 	for i := 0; i < 20; i++ {
-		go h.tryLogin("ty@example.com", "not the password", "203.0.113.9", out)
+		go h.tryLogin("alex@example.com", "not the password", "203.0.113.9", out)
 	}
 	time.Sleep(200 * time.Millisecond)
 	owner := make(chan attempt)
-	go h.tryLogin("ty@example.com", testPassword, "198.51.100.200", owner)
+	go h.tryLogin("alex@example.com", testPassword, "198.51.100.200", owner)
 	results = results[:0]
 	for i := 0; i < 20; i++ {
 		results = append(results, <-out)
@@ -360,9 +360,9 @@ func TestSlowDownDoesNotHoldConnections(t *testing.T) {
 
 func TestCSRFProtection(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 	c := h.client()
-	h.login(c, "ty@example.com", testPassword)
+	h.login(c, "alex@example.com", testPassword)
 	me, _ := h.me(c)
 
 	if _, status := h.logout(c, ""); status != http.StatusForbidden {
@@ -376,7 +376,7 @@ func TestCSRFProtection(t *testing.T) {
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-site logout = %d, want 403", res.StatusCode)
 	}
-	res = h.do(c, http.MethodPost, "/api/auth/login", map[string]string{"email": "ty@example.com", "password": testPassword},
+	res = h.do(c, http.MethodPost, "/api/auth/login", map[string]string{"email": "alex@example.com", "password": testPassword},
 		http.Header{"Origin": {"https://evil.example"}})
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin login = %d, want 403", res.StatusCode)
@@ -388,10 +388,10 @@ func TestCSRFProtection(t *testing.T) {
 
 func TestSignInReplacesExistingSession(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 	c := h.client()
-	first := h.login(c, "ty@example.com", testPassword).Cookies()[0]
-	h.login(c, "ty@example.com", testPassword)
+	first := h.login(c, "alex@example.com", testPassword).Cookies()[0]
+	h.login(c, "alex@example.com", testPassword)
 	old := h.client()
 	old.Jar.SetCookies(mustURL(h.ts.URL), []*http.Cookie{{Name: first.Name, Value: first.Value}})
 	if _, status := h.me(old); status != http.StatusUnauthorized {
@@ -498,7 +498,7 @@ func TestStaticAppAndHeaders(t *testing.T) {
 
 func TestConcurrentSignInsAreBounded(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
-	h.createUser("ty@example.com", testPassword)
+	h.createUser("alex@example.com", testPassword)
 	// Fill every slot: a sign-in must wait, and gives up with 503 when the
 	// client goes away rather than queueing unbounded work.
 	for i := 0; i < cap(h.srv.hashSlots); i++ {
@@ -507,7 +507,7 @@ func TestConcurrentSignInsAreBounded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.ts.URL+"/api/auth/login",
-		strings.NewReader(`{"email":"ty@example.com","password":"`+testPassword+`"}`))
+		strings.NewReader(`{"email":"alex@example.com","password":"`+testPassword+`"}`))
 	req.Header.Set("Content-Type", "application/json")
 	if res, err := h.client().Do(req); err == nil {
 		res.Body.Close()
@@ -516,7 +516,7 @@ func TestConcurrentSignInsAreBounded(t *testing.T) {
 	for i := 0; i < cap(h.srv.hashSlots); i++ {
 		<-h.srv.hashSlots
 	}
-	if res := h.login(h.client(), "ty@example.com", testPassword); res.StatusCode != http.StatusOK {
+	if res := h.login(h.client(), "alex@example.com", testPassword); res.StatusCode != http.StatusOK {
 		t.Fatalf("sign-in after slots freed = %d", res.StatusCode)
 	}
 }

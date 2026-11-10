@@ -482,9 +482,9 @@ func TestInvitationLinks(t *testing.T) {
 func TestSignOutSkipsSilentSignInUntilBrowserCloses(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthBoth, nil)
-		h.createUser("ty@example.com", testPassword)
+		h.createUser("alex@example.com", testPassword)
 		c := h.client()
-		me := decode[meResponse](t, h.login(c, "ty@example.com", testPassword))
+		me := decode[meResponse](t, h.login(c, "alex@example.com", testPassword))
 		res := h.do(c, http.MethodPost, "/api/auth/logout", nil, http.Header{csrfHeader: {me.CSRFToken}})
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("logout = %d", res.StatusCode)

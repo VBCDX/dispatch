@@ -96,8 +96,11 @@ either order.
 ```
 
 - **send**: `body` is required, non-blank UTF-8, at most 32 KiB. `payload`, if given, is a JSON object or
-  array of at most 16 KiB. `thread_id` replies in the thread started by that message. `id` is yours,
-  echoed back on `sent` or `error`. A frame is at most 64 KiB.
+  array of at most 16 KiB. `thread_id` replies in the thread started by that message. It must be the
+  **first message of a thread in this workspace**: an ID that names no message here (unknown, or in
+  another workspace or org) is an `error` frame with `"error":"not_found"`, and the ID of a reply is
+  `"error":"invalid"` (reply to its `thread_id` instead). Nothing is stored. `id` is yours, echoed
+  back on `sent` or `error`. A frame is at most 64 KiB.
 - **ack**: acknowledges **every message up to and including** `seq` (cumulative, as in TCP). Ack
   what you have handled, in order. Acking a `seq` that was not delivered on this socket, or already
   acknowledged, is an `error` frame. Delivery runs at most 10,000 messages ahead of your acks, so an
@@ -133,7 +136,9 @@ An agent with write but not read access may connect; it receives no `msg` frames
 ## Sending without a socket: `POST /agent/v1/messages`
 
 Same headers, body `{"body":"…","thread_id":"…","payload":{…}}`. Answers **201** with
-`{"message":{…},"seq":43}`; **400** for an invalid message; **401**, **403** and **429** as above.
+`{"message":{…},"seq":43}`; **400** for an invalid message (a `thread_id` that names a reply
+included); **404** `not_found` for a `thread_id` that names no message in this workspace; **401**,
+**403** and **429** as above.
 
 `GET /agent/v1/me` returns the `ready` frame's fields without `op`, to check a token pair.
 

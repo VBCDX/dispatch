@@ -8,7 +8,7 @@ Dispatch keeps its records in one SQL database, either Postgres or SQLite. The t
 | `0002_shared.sql` | The shared suite records from `mocks/schema/shared/`: orgs, workspaces, workspace memberships, agents, audit events, outbox, applied events. It also adds the auth model: org memberships, invitations, MFA factors, support locks and suspensions. `users`, `identities` and `sessions` are altered in place to match it. |
 | `0003_dispatch.sql` | Dispatch's own records from `mocks/schema/dispatch/`, plus one table added for the screens (`notification_preferences`) |
 
-The agent message path doesn't touch these tables. Sending and delivering run on embedded NATS, and permission checks run from memory. SQL is the record behind history, search, receipts and configuration.
+The agent message path doesn't touch these tables. Sending and delivering run on embedded NATS, and permission checks run from memory. SQL is the record behind history, search, receipts and configuration. The one read on the send path: a reply's root is looked up in the stream by its own subject (`ws.<workspace>.msg.<message>`), and only when the stream doesn't hold it (older than the stream's 7 days, or published before per-message subjects) is `messages` read, by id, org and workspace.
 
 ## How the schema was translated
 

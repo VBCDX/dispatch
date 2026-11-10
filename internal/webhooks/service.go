@@ -227,12 +227,12 @@ func (s *Service) Run(ctx context.Context) error {
 	// message the first time, so turning webhooks on doesn't replay a
 	// week of history, and resumes where it left off after a restart.
 	matcher, err := s.js.CreateOrUpdateConsumer(ctx, bus.MessagesStream, jetstream.ConsumerConfig{
-		Durable:       matcherName,
-		FilterSubject: "ws.*.msg",
-		DeliverPolicy: jetstream.DeliverNewPolicy,
-		AckPolicy:     jetstream.AckExplicitPolicy,
-		AckWait:       30 * time.Second,
-		MaxAckPending: 1000,
+		Durable:        matcherName,
+		FilterSubjects: bus.MessageSubjects(),
+		DeliverPolicy:  jetstream.DeliverNewPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
+		AckWait:        30 * time.Second,
+		MaxAckPending:  1000,
 	})
 	if err != nil {
 		return fmt.Errorf("webhooks: matcher consumer: %w", err)

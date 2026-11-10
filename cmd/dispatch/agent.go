@@ -6,16 +6,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/VBCDX/dispatch/internal/agentclient"
 )
 
-const agentUsage = `usage: dispatch agent demo [--url URL] [--say TEXT]
-
-Runs an example agent. It connects to the workspace its tokens belong to,
+// agentDetails is the rest of `dispatch agent demo --help`.
+const agentDetails = `Runs an example agent. It connects to the workspace its tokens belong to,
 prints every message it receives, acknowledges it, and replies in the
 thread to each new top-level message from someone else. Replies are never
 answered, so two demo agents in one workspace do not loop.
@@ -27,18 +28,22 @@ answered, so two demo agents in one workspace do not loop.
 
 func agentCmd(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 || args[0] != "demo" {
-		return errors.New(agentUsage)
+		return usageError{errors.New(synopsisOf("agent demo"))}
 	}
 	fs := flag.NewFlagSet("agent demo", flag.ContinueOnError)
 	server := fs.String("url", os.Getenv("DISPATCH_URL"), "the Dispatch server URL (default $DISPATCH_URL)")
 	say := fs.String("say", "", "send this message once connected")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := parseFlags(fs, args[1:], "agent demo"); err != nil {
 		return err
 	}
 	agentTok, wsTok := os.Getenv("DISPATCH_AGENT_TOKEN"), os.Getenv("DISPATCH_WORKSPACE_TOKEN")
 	switch {
 	case *server == "":
-		return errors.New("give --url or set DISPATCH_URL")
+		return usagef("give --url or set DISPATCH_URL; %s", synopsisOf("agent demo"))
+	case !serverURLShape(*server):
+		// A malformed value is a usage error (2), not a reconnect loop. The
+		// URL is never repeated: it can carry a password.
+		return usagef("--url (or DISPATCH_URL) must be an http(s) URL with a host and no user name, password, query or fragment; %s", synopsisOf("agent demo"))
 	case agentTok == "" || wsTok == "":
 		return errors.New("set DISPATCH_AGENT_TOKEN and DISPATCH_WORKSPACE_TOKEN")
 	}
@@ -110,4 +115,19 @@ func demoSession(ctx context.Context, server, agentTok, wsTok string, say *strin
 			fmt.Fprintf(out, "error %s: %s %s\n", f.ID, f.Error, f.Detail)
 		}
 	}
+}
+
+// serverURLShape is what agentclient can dial: http(s) or ws(s) with a
+// host, and nothing that could carry a credential (a user or password, a
+// query, a fragment): the URL shows up in connection errors.
+func serverURLShape(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return false
+	}
+	switch u.Scheme {
+	case "http", "https", "ws", "wss":
+		return true
+	}
+	return false
 }

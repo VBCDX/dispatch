@@ -60,7 +60,7 @@ func (e *HTTPError) Error() string { return fmt.Sprintf("dispatch: %d %s", e.Sta
 func WSURL(server string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(server, "/"))
 	if err != nil {
-		return "", err
+		return "", errors.New("dispatch: the server URL isn't a URL") // url.Error would repeat it
 	}
 	switch u.Scheme {
 	case "http":
@@ -69,7 +69,7 @@ func WSURL(server string) (string, error) {
 		u.Scheme = "wss"
 	case "ws", "wss":
 	default:
-		return "", fmt.Errorf("dispatch: server URL must be http or https, got %q", server)
+		return "", errors.New("dispatch: server URL must be http or https") // never repeat it: it can carry a password
 	}
 	u.Path += "/agent/v1/ws"
 	return u.String(), nil
@@ -93,7 +93,7 @@ func Dial(ctx context.Context, server, agentToken, workspaceToken string) (*Clie
 			}
 			return nil, &HTTPError{Status: res.StatusCode, Body: strings.TrimSpace(string(body))}
 		}
-		return nil, err
+		return nil, dialError(err, u)
 	}
 	conn.SetReadLimit(1 << 20)
 	c := &Client{conn: conn}
@@ -164,3 +164,27 @@ func Final(err error) bool {
 	var he *HTTPError
 	return errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden)
 }
+
+// dialError is a failed dial without the URL, which can carry a token in
+// its query or a user name: the cause (a refused connection, a DNS
+// failure, a timeout) is kept for errors.Is/As.
+func dialError(err error, u string) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return &redacted{msg: "dispatch: can't reach the server: " + ue.Err.Error(), err: ue.Err}
+	}
+	if strings.Contains(err.Error(), u) || strings.Contains(err.Error(), strings.TrimPrefix(strings.TrimPrefix(u, "wss://"), "ws://")) {
+		return &redacted{msg: "dispatch: can't reach the server", err: err}
+	}
+	return err
+}
+
+// redacted is an error whose text was rewritten to drop a value; it still
+// unwraps to the original.
+type redacted struct {
+	msg string
+	err error
+}
+
+func (e *redacted) Error() string { return e.msg }
+func (e *redacted) Unwrap() error { return e.err }
