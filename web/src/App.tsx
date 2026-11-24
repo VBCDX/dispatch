@@ -9,7 +9,6 @@ import { WsConnect } from './pages/connect'
 import { WsAccess, WsMembers } from './pages/members'
 import { WsMessages } from './pages/messages'
 import { AcceptInvite, captureInvite, pendingInvite } from './pages/invite'
-import { WsWebhooks } from './pages/webhooks'
 import { PeoplePage } from './pages/people'
 import { WorkspaceDetail, WorkspacesList } from './pages/workspaces'
 import { SessionProvider } from './session'
@@ -224,7 +223,6 @@ function SignedIn({ me, suite, onSignedOut }: { me: Me; suite: SuiteApp[]; onSig
               <Route path="access" element={<WsAccess />} />
               <Route path="connect" element={<WsConnect />} />
               <Route path="audit" element={<WsAudit />} />
-              <Route path="webhooks" element={<WsWebhooks />} />
               {['context'].map((tab) => (
                 <Route key={tab} path={tab} element={<ComingSoon inline />} />
               ))}

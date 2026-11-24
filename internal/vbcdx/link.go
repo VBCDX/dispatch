@@ -143,6 +143,15 @@ const MaxKeysBody = 64 << 10
 // NewKeysClient is a client for the tunnel listener at control
 // (https://host:port).
 func (id *Identity) NewKeysClient(control *url.URL) *KeysClient {
+	return &KeysClient{url: control.String() + "/control/v1/keys", client: id.controlClient()}
+}
+
+// controlClient is the one HTTP client Dispatch talks to the control plane
+// with, as its service: TLS 1.3 to a server the control CA signed, with the
+// service certificate, a timeout, and never a redirect (each hop
+// would get the service certificate, and its reply would be taken as the
+// control plane's). A 3xx comes back as itself and is refused by the caller.
+func (id *Identity) controlClient() *http.Client {
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
@@ -153,16 +162,10 @@ func (id *Identity) NewKeysClient(control *url.URL) *KeysClient {
 		ForceAttemptHTTP2:   true,
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
-	return &KeysClient{
-		url: control.String() + "/control/v1/keys",
-		client: &http.Client{
-			Transport: tr,
-			Timeout:   10 * time.Second,
-			// Never follow a redirect (r2 B2): each hop would get the
-			// service certificate, and its reply would be taken as the
-			// control plane's keys. A 3xx is refused below.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+	return &http.Client{
+		Transport:     tr,
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -200,21 +203,14 @@ func (k *KeysClient) Fetch(ctx context.Context) ([]byte, error) {
 // NewKeyAndCSR makes the service's Ed25519 key and a CSR for
 // it, for `vbcdx-control services add dispatch --csr`. The control plane
 // signs only the CSR; whatever subject it carries is ignored there.
-func NewKeyAndCSR() (keyPEM, csrPEM []byte, err error) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, err
-	}
-	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	pk, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return nil, nil, err
-	}
+func NewKeyAndCSR() (keyPEM, csrPEM []byte) {
+	// crypto/rand.Reader is the approved DRBG reader even in FIPS-only mode,
+	// and an Ed25519 key with an empty template has no error path below.
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, priv)
+	pk, _ := x509.MarshalPKCS8PrivateKey(priv)
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk}),
-		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 }
 
 // pathless drops the path from an os error, keeping its cause (errors.Is

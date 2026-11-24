@@ -24,6 +24,16 @@ type ArchivedMessage struct {
 	CreatedAt    time.Time
 	Trk          string
 	StreamSeq    uint64
+	// To is a targeted message's recipients; nil for a
+	// workspace-wide message.
+	To []Recipient
+}
+
+// Recipient is one principal a targeted message is addressed to: kind
+// user or agent, and its ID.
+type Recipient struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
 }
 
 // defaultRetentionDays applies when a workspace has no settings row.
@@ -55,12 +65,12 @@ func (s *Store) ArchiveMessage(ctx context.Context, m ArchivedMessage) (bool, er
 		}
 		res, err := tx.ExecContext(ctx, s.q(
 			`INSERT INTO messages (id, org_id, workspace_id, author_kind, author_id, author_from, body_storage, body_text,
-			        payload_storage, payload_json, audience_mode, parent_id, thread_root_id, created_at, trk,
+			        payload_storage, payload_json, audience_mode, targeted, parent_id, thread_root_id, created_at, trk,
 			        stream_entry_id, delete_at)
-			 VALUES (?, ?, ?, ?, ?, ?, 'inline', ?, ?, ?, 'all', ?, ?, ?, ?, ?, ?)
+			 VALUES (?, ?, ?, ?, ?, ?, 'inline', ?, ?, ?, 'all', ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (id) DO NOTHING`),
 			m.ID, m.OrgID, m.WorkspaceID, m.AuthorKind, m.AuthorID, nullable(m.AuthorFrom), m.Body,
-			payloadStorage, payload,
+			payloadStorage, payload, m.To != nil,
 			nullable(m.ThreadRootID), nullable(m.ThreadRootID), created, m.Trk,
 			strconv.FormatUint(m.StreamSeq, 10), deleteAt)
 		if err != nil {
@@ -71,6 +81,9 @@ func (s *Store) ArchiveMessage(ctx context.Context, m ArchivedMessage) (bool, er
 			return err
 		}
 		inserted = true
+		if err := s.addRecipients(ctx, tx, m, created); err != nil {
+			return err
+		}
 		if m.ThreadRootID == "" {
 			return nil
 		}
@@ -133,4 +146,31 @@ func (s *Store) ArchiveMessage(ctx context.Context, m ArchivedMessage) (bool, er
 		return err
 	})
 	return inserted, err
+}
+
+// addRecipients writes a targeted message's recipient rows and one pending
+// delivery per recipient other than its author (nobody is woken by their
+// own message, as a reply's audience includes its author), in the
+// archive's transaction, so who may read it and who is to be woken never
+// disagree.
+func (s *Store) addRecipients(ctx context.Context, tx *sql.Tx, m ArchivedMessage, created int64) error {
+	for _, r := range m.To {
+		if _, err := tx.ExecContext(ctx, s.q(
+			`INSERT INTO message_recipients (message_id, org_id, workspace_id, recipient_kind, recipient_id)
+			 VALUES (?, ?, ?, ?, ?)`),
+			m.ID, m.OrgID, m.WorkspaceID, r.Kind, r.ID); err != nil {
+			return err
+		}
+		if r.Kind == m.AuthorKind && r.ID == m.AuthorID {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, s.q(
+			`INSERT INTO deliveries (id, org_id, workspace_id, message_id, seq, recipient_kind, recipient_id,
+			        state, attempts, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)`),
+			NewID("dlv"), m.OrgID, m.WorkspaceID, m.ID, int64(m.StreamSeq), r.Kind, r.ID, created); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -1,0 +1,7 @@
+# Paths CI's coverage gate (ci/covergate) does not measure. One per line:
+# a module-relative file, or a directory ending in /, then why. The gate
+# refuses an entry with no reason, or one that matches nothing. Every entry
+# is reviewed: code that ships is never listed here; it is tested or deleted.
+internal/auth/oidctest/ test helper (a fake OpenID Connect provider), imported only by _test.go files
+internal/store/storetest/ test helper (a fresh SQLite and Postgres database per test), imported only by _test.go files
+internal/vbcdx/vbcdxtest/ test helper (signs control-plane assertions the way vbcdx-control does), imported only by _test.go files

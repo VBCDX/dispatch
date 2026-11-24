@@ -307,9 +307,6 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.AccessChanged("", "", ws.ID) // its agents' sockets close and its watchers stop
-	if s.hooks != nil {
-		s.hooks.Changed(r.Context()) // its webhooks and listeners stop
-	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

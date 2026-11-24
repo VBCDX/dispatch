@@ -150,9 +150,9 @@ func (b *Bus) Close() {
 }
 
 // MessageSubjects is every message subject of every workspace, for the
-// consumers that read them all (the archiver, the webhook matcher):
-// ws.<workspace>.msg.<message>, and ws.<workspace>.msg
-// for messages published before it, until they age out.
+// consumers that read them all (the archiver):
+// ws.<workspace>.msg.<message> now, and ws.<workspace>.msg for messages
+// published before per-message subjects, until they age out.
 func MessageSubjects() []string { return []string{"ws.*.msg", "ws.*.msg.*"} }
 
 // SessionRevokedSubject is published when a session is signed out, so every

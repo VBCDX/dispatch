@@ -579,7 +579,22 @@ type MessageFilter struct {
 	AuthorID     string  // with AuthorKind
 	Before       *Cursor // the last row of the previous page; older rows follow
 	Limit        int
+	// Viewer is who is reading. Required: a targeted message is listed only
+	// for its author and its recipients.
+	Viewer Recipient
 }
+
+// ErrNoViewer: a message list with no Viewer, refused rather than
+// returning targeted messages to nobody in particular.
+var ErrNoViewer = errors.New("store: MessageFilter.Viewer is required")
+
+// visibleSQL limits m to messages kind/id may read: workspace-wide ones,
+// its own, and those addressed to it. Its two-placeholder-pair args come
+// from visibleArgs.
+const visibleSQL = ` AND (NOT m.targeted OR (m.author_kind = ? AND m.author_id = ?)
+	OR EXISTS (SELECT 1 FROM message_recipients r WHERE r.message_id = m.id AND r.recipient_kind = ? AND r.recipient_id = ?))`
+
+func visibleArgs(v Recipient) []any { return []any{v.Kind, v.ID, v.Kind, v.ID} }
 
 const messageCols = `m.id, m.org_id, m.workspace_id, m.author_kind, m.author_id, m.author_from,
 	m.body_storage, m.body_text, m.body_blob_id, m.body_bytes, m.body_preview,
@@ -587,7 +602,7 @@ const messageCols = `m.id, m.org_id, m.workspace_id, m.author_kind, m.author_id,
 	m.created_at, m.expires_at, m.expired_early_at, m.trk, m.sent_via_channel, m.sent_via_user_id, m.sent_via_sidecar_id,
 	m.webhook_id, m.receipt_counts_targets, m.receipt_counts_queued, m.receipt_counts_held, m.receipt_counts_delivered,
 	m.receipt_counts_read, m.receipt_counts_acked, m.receipt_counts_filtered, m.receipt_counts_never_delivered,
-	m.stream_entry_id`
+	m.stream_entry_id, m.targeted`
 
 func scanMessage(r rowScanner) (Message, error) {
 	var m Message
@@ -602,7 +617,7 @@ func scanMessage(r rowScanner) (Message, error) {
 		dest = append(dest, &counts[i])
 	}
 	var streamSeq sql.NullString
-	dest = append(dest, &streamSeq)
+	dest = append(dest, &streamSeq, &m.Targeted)
 	if err := r.Scan(dest...); err != nil {
 		return Message{}, err
 	}
@@ -665,8 +680,12 @@ func (s *Store) ListMessages(ctx context.Context, orgID, workspaceID string, f M
 		query += " JOIN message_tags t ON t.message_id = m.id AND t.tag = ?"
 		args = append(args, f.Tag)
 	}
-	query += " WHERE m.org_id = ? AND m.workspace_id = ?"
+	if f.Viewer.Kind == "" || f.Viewer.ID == "" {
+		return nil, ErrNoViewer
+	}
+	query += " WHERE m.org_id = ? AND m.workspace_id = ?" + visibleSQL
 	args = append(args, orgID, workspaceID)
+	args = append(args, visibleArgs(f.Viewer)...)
 	order := " ORDER BY m.created_at DESC, m.id DESC"
 	if f.ThreadRootID != "" {
 		query += " AND m.thread_root_id = ?"
@@ -704,8 +723,43 @@ func (s *Store) ListMessages(ctx context.Context, orgID, workspaceID string, f M
 	if err != nil {
 		return nil, err
 	}
-	return out, s.messageTags(ctx, orgID, out)
+	if err := s.messageTags(ctx, orgID, out); err != nil {
+		return nil, err
+	}
+	return out, s.messageRecipients(ctx, orgID, out)
 }
+
+// messageRecipients fills Audience.To for the targeted messages in ms.
+func (s *Store) messageRecipients(ctx context.Context, orgID string, ms []Message) error {
+	idx := map[string]int{}
+	args := []any{orgID}
+	for i, m := range ms {
+		if m.Targeted {
+			idx[m.ID] = i
+			args = append(args, m.ID)
+		}
+	}
+	if len(idx) == 0 {
+		return nil
+	}
+	return s.queryRows(ctx, `SELECT message_id, recipient_kind, recipient_id FROM message_recipients
+		 WHERE org_id = ? AND message_id IN (`+placeholders(len(idx))+`) ORDER BY recipient_kind, recipient_id`, args,
+		func(r rowScanner) error {
+			var id string
+			var rc Recipient
+			if err := r.Scan(&id, &rc.Kind, &rc.ID); err != nil {
+				return err
+			}
+			ms[idx[id]].Audience.To = append(ms[idx[id]].Audience.To, rc)
+			return nil
+		})
+}
+
+// Not audience-checked: GetMessage, ListReceipts,
+// ListAgentReceipts, ListThreads and GetThread return targeted messages
+// and their threads to anyone who asks. No HTTP route calls them today; a
+// route that does must check Message.Targeted and Audience.To, or take a
+// viewer as ListMessages does.
 
 // GetMessage loads one message.
 func (s *Store) GetMessage(ctx context.Context, orgID, messageID string) (Message, error) {
@@ -893,119 +947,6 @@ func (s *Store) ListContextNoteVersions(ctx context.Context, orgID, noteID strin
 }
 
 /* ---------------------------------------------------------------------- */
-/* Webhooks                                                                */
-/* ---------------------------------------------------------------------- */
-
-var webhookCols = `id, org_id, workspace_id, message_id, mode,
-	fire_url, fire_trigger, fire_auth_user, fire_auth_password IS NOT NULL, fire_delivery_mode, fire_delivery_sidecar_id,
-	fire_state, fire_fired_at, fire_next_attempt_at, fire_attempt_count, fire_attempts, fire_outcome_at, fire_dropped,
-	listen_listener_id, listen_url, listen_user, listen_password_prefix, listen_password_last4, listen_password_issued_at,
-	listen_state, listen_call_count, listen_last_call_at,
-	created_at, ` + actorCols("created_by") + `, updated_at, expires_at`
-
-func scanWebhook(r rowScanner) (Webhook, error) {
-	var h Webhook
-	var url, trigger, user, mode, sidecar, state, attempts, dropped sql.NullString
-	var hasPassword sql.NullBool
-	var fired, next, outcome, count sql.NullInt64
-	var lsn, lURL, lUser, lPrefix, lLast4, lState sql.NullString
-	var lIssued, lCount, lLast sql.NullInt64
-	var created, updated int64
-	var expires sql.NullInt64
-	var by actorScan
-	dest := []any{&h.ID, &h.OrgID, &h.WorkspaceID, &h.MessageID, &h.Mode,
-		&url, &trigger, &user, &hasPassword, &mode, &sidecar, &state, &fired, &next, &count, &attempts, &outcome, &dropped,
-		&lsn, &lURL, &lUser, &lPrefix, &lLast4, &lIssued, &lState, &lCount, &lLast, &created}
-	dest = append(dest, by.dest()...)
-	dest = append(dest, &updated, &expires)
-	if err := r.Scan(dest...); err != nil {
-		return Webhook{}, err
-	}
-	h.CreatedAt, h.CreatedBy, h.UpdatedAt, h.ExpiresAt = fromMillis(created), by.actor(), fromMillis(updated), timePtr(expires)
-	switch h.Mode {
-	case "fire":
-		at, err := decodeJSON[[]WebhookAttempt](attempts)
-		if err != nil {
-			return Webhook{}, fmt.Errorf("store: webhook %s attempts: %w", h.ID, err)
-		}
-		dr, err := decodeJSON[[]WebhookDropped](dropped)
-		if err != nil {
-			return Webhook{}, fmt.Errorf("store: webhook %s dropped: %w", h.ID, err)
-		}
-		h.Fire = &FireHook{
-			URL: url.String, Trigger: trigger.String, AuthUser: user.String, HasPassword: hasPassword.Bool,
-			DeliveryMode: mode.String, SidecarID: sidecar.String, State: state.String,
-			FiredAt: timePtr(fired), NextAttemptAt: timePtr(next), AttemptCount: int(count.Int64),
-			Attempts: at, OutcomeAt: timePtr(outcome), Dropped: dr,
-		}
-	case "listen":
-		h.Listen = &Listener{
-			ListenerID: lsn.String, URL: lURL.String, User: lUser.String,
-			Password: TokenInfo{Prefix: lPrefix.String, Last4: lLast4.String, IssuedAt: fromMillis(lIssued.Int64)},
-			State:    lState.String, CallCount: int(lCount.Int64), LastCallAt: timePtr(lLast),
-		}
-	}
-	return h, nil
-}
-
-// ListWebhooks returns a workspace's webhooks, newest first.
-func (s *Store) ListWebhooks(ctx context.Context, orgID, workspaceID string) ([]Webhook, error) {
-	var out []Webhook
-	err := s.queryRows(ctx, "SELECT "+webhookCols+" FROM webhooks WHERE org_id = ? AND workspace_id = ? ORDER BY created_at DESC, id",
-		[]any{orgID, workspaceID}, func(r rowScanner) error {
-			h, err := scanWebhook(r)
-			out = append(out, h)
-			return err
-		})
-	return out, err
-}
-
-// GetWebhook loads one webhook.
-func (s *Store) GetWebhook(ctx context.Context, orgID, webhookID string) (Webhook, error) {
-	h, err := scanWebhook(s.db.QueryRowContext(ctx, s.q("SELECT "+webhookCols+" FROM webhooks WHERE org_id = ? AND id = ?"), orgID, webhookID))
-	return h, notFound(err)
-}
-
-// ListListenerCalls returns the calls to a listener, newest first.
-func (s *Store) ListListenerCalls(ctx context.Context, orgID, listenerID string, limit int) ([]ListenerCall, error) {
-	var out []ListenerCall
-	err := s.queryRows(ctx, `SELECT id, webhook_id, listener_id, message_id, at, status, from_ip, bytes, appended_message_id, trk, summary
-		  FROM listener_calls WHERE org_id = ? AND listener_id = ? ORDER BY at DESC, id`+fmt.Sprintf(" LIMIT %d", clampLimit(limit)),
-		[]any{orgID, listenerID}, func(r rowScanner) error {
-			var c ListenerCall
-			var appended, summary sql.NullString
-			var at int64
-			if err := r.Scan(&c.ID, &c.WebhookID, &c.ListenerID, &c.MessageID, &at, &c.Status, &c.FromIP, &c.Bytes, &appended, &c.Trk, &summary); err != nil {
-				return err
-			}
-			c.At, c.AppendedMessageID, c.Summary = fromMillis(at), appended.String, summary.String
-			out = append(out, c)
-			return nil
-		})
-	return out, err
-}
-
-// ListDeadLetters returns a workspace's dead letters, newest first.
-func (s *Store) ListDeadLetters(ctx context.Context, orgID, workspaceID string) ([]DeadLetter, error) {
-	var out []DeadLetter
-	err := s.queryRows(ctx, `SELECT id, workspace_id, webhook_id, message_id, url, trigger, attempts, reason, dead_at
-		  FROM webhook_dead_letters WHERE org_id = ? AND workspace_id = ? ORDER BY dead_at DESC, id`,
-		[]any{orgID, workspaceID}, func(r rowScanner) error {
-			var d DeadLetter
-			var attempts sql.NullString
-			var dead int64
-			if err := r.Scan(&d.ID, &d.WorkspaceID, &d.WebhookID, &d.MessageID, &d.URL, &d.Trigger, &attempts, &d.Reason, &dead); err != nil {
-				return err
-			}
-			at, err := decodeJSON[[]WebhookAttempt](attempts)
-			d.Attempts, d.DeadAt = at, fromMillis(dead)
-			out = append(out, d)
-			return err
-		})
-	return out, err
-}
-
-/* ---------------------------------------------------------------------- */
 /* Audit                                                                   */
 /* ---------------------------------------------------------------------- */
 
@@ -1135,16 +1076,37 @@ func (s *Store) GetNotifications(ctx context.Context, orgID, userID string) (Not
 // root is the thread it replies to, "" for a message that starts one (or
 // stands alone). The send path calls it only when the stream doesn't have
 // the message (messaging.Hub.Lookup), so it is off the hot path.
-func (s *Store) MessageThreadRoot(ctx context.Context, orgID, workspaceID, id string) (root string, found bool, err error) {
+func (s *Store) MessageThreadRoot(ctx context.Context, orgID, workspaceID, id string) (ThreadRoot, bool, error) {
 	var r sql.NullString
-	err = s.db.QueryRowContext(ctx, s.q(
-		`SELECT thread_root_id FROM messages WHERE id = ? AND org_id = ? AND workspace_id = ?`),
-		id, orgID, workspaceID).Scan(&r)
+	var t ThreadRoot
+	var targeted bool
+	err := s.db.QueryRowContext(ctx, s.q(
+		`SELECT thread_root_id, author_kind, author_id, targeted FROM messages WHERE id = ? AND org_id = ? AND workspace_id = ?`),
+		id, orgID, workspaceID).Scan(&r, &t.Author.Kind, &t.Author.ID, &targeted)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return ThreadRoot{}, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return ThreadRoot{}, false, err
 	}
-	return r.String, true, nil
+	t.Parent = r.String
+	if targeted {
+		ms := []Message{{ID: id, Targeted: true}}
+		if err := s.messageRecipients(ctx, orgID, ms); err != nil {
+			return ThreadRoot{}, false, err
+		}
+		t.To = ms[0].Audience.To
+		if t.To == nil {
+			t.To = []Recipient{} // targeted with no rows left: visible to its author only
+		}
+	}
+	return t, true, nil
+}
+
+// ThreadRoot is what a reply needs to know about the message it names:
+// whether that is itself a reply (Parent), and who may read it.
+type ThreadRoot struct {
+	Parent string // the thread it replies to; empty for a root
+	Author Recipient
+	To     []Recipient // nil for a workspace-wide message
 }

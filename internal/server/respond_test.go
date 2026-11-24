@@ -11,6 +11,7 @@ import (
 )
 
 func TestReadJSONTakesExactlyOneValue(t *testing.T) {
+	t.Parallel()
 	for body, wantErr := range map[string]bool{
 		`{"email":"a","password":"b"}`:               false,
 		"{\"email\":\"a\",\"password\":\"b\"} \n":    false,
@@ -34,6 +35,7 @@ func TestReadJSONTakesExactlyOneValue(t *testing.T) {
 }
 
 func TestClientIP(t *testing.T) {
+	t.Parallel()
 	s := &Server{cfg: &config.Config{TrustedProxies: []netip.Prefix{
 		netip.MustParsePrefix("127.0.0.0/8"),   // a proxy on this host
 		netip.MustParsePrefix("::1/128"),       //

@@ -10,8 +10,8 @@ COPY web/ ./
 RUN npm run build
 
 # 2. Go binary, static (no cgo), with the web build embedded.
-# golang:1.27.3-alpine, pinned by digest; let Renovate/Dependabot bump it.
-FROM golang:1.27.3-alpine@sha256:b8c9b82affbbb82a020bbcf998dad2ba9516944ac7e883524642a481a9505e9c AS build
+# golang:1.27.4-alpine, pinned by digest; let Renovate/Dependabot bump it.
+FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

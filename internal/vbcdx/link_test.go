@@ -262,6 +262,10 @@ func TestKeysClient(t *testing.T) {
 		"not JSON":            {`nope`, 200},
 		"a 403":               {reply, 403},
 		"too large":           {`{"ok":true,"data":"` + strings.Repeat("x", MaxKeysBody) + `"}`, 200},
+		// Oversized but still a valid envelope after the read cap: only the
+		// explicit size check refuses it. Deleting that check would accept
+		// this reply (json.Unmarshal ignores trailing whitespace).
+		"too large but valid JSON": {reply + strings.Repeat(" ", MaxKeysBody), 200},
 	} {
 		reply, status = tc.reply, tc.status
 		if _, err := k.Fetch(t.Context()); err == nil {

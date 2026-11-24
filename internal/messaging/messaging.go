@@ -49,6 +49,10 @@ const (
 	inactiveThreshold = 30 * 24 * time.Hour
 	// pullBatch is how many messages the client library keeps requested.
 	pullBatch = 256
+	// feedStopWait bounds how long Stop waits for a feed's pull
+	// subscription to be gone. It is normally a few milliseconds; the bound
+	// only keeps a stuck delivery from holding a disconnect forever.
+	feedStopWait = 5 * time.Second
 )
 
 // Errors a send can return; the caller turns them into 4xx responses.
@@ -90,6 +94,68 @@ type Message struct {
 	ThreadID    string          `json:"thread_id,omitempty"`
 	CreatedAt   time.Time       `json:"created_at"`
 	Trk         string          `json:"trk"`
+	// To, when set, is the message's whole audience besides its author:
+	// only they may read it (VisibleTo). Unset, the whole workspace may.
+	To []Recipient `json:"to,omitempty"`
+}
+
+// Recipient is one principal a targeted message is addressed to: kind
+// user or agent, and its ID. It is the store's type, so the archive
+// keeps exactly what was sent.
+type Recipient = store.Recipient
+
+// MaxRecipients caps a targeted message's audience.
+const MaxRecipients = 32
+
+// ErrRecipients: a to list that is empty, too long, or names something
+// that isn't a user or agent ID. ErrReplyTo: a reply with a to list; a
+// reply always has its thread's audience.
+var (
+	ErrRecipients = fmt.Errorf("to must list 1 to %d recipients, each {\"kind\":\"user\"|\"agent\",\"id\":<id>}", MaxRecipients)
+	ErrReplyTo    = errors.New("a reply goes to its thread's audience; leave to out")
+)
+
+// SetTo addresses m to recipients: each a user or agent with a ValidID
+// id, duplicates dropped, in the order given. A nil list leaves m
+// workspace-wide; an empty one is an error (to: [] reaches nobody).
+func (m *Message) SetTo(to []Recipient) error {
+	if to == nil {
+		return nil
+	}
+	seen := map[Recipient]bool{}
+	var out []Recipient
+	for _, r := range to {
+		if (r.Kind != "user" && r.Kind != "agent") || !ValidID(r.ID) {
+			return ErrRecipients
+		}
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 || len(out) > MaxRecipients {
+		return ErrRecipients
+	}
+	m.To = out
+	return nil
+}
+
+// VisibleTo reports whether the principal kind/id may read m: anyone in
+// the workspace when m has no To, else only its author and its
+// recipients. Every read path asks this one question.
+func (m Message) VisibleTo(kind, id string) bool {
+	if m.To == nil {
+		return true
+	}
+	if m.Author.Kind == kind && m.Author.ID == id {
+		return true
+	}
+	for _, r := range m.To {
+		if r.Kind == kind && r.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // NewMessage validates a send and builds the message with fresh IDs.
@@ -171,11 +237,14 @@ type Hub struct {
 
 	mu sync.Mutex
 	st jetstream.Stream // the messages stream, once loaded
+
+	// maxAckPending is maxAckPending, lowered in tests.
+	maxAckPending int
 }
 
 // NewHub wraps the bus.
 func NewHub(b *bus.Bus, log *slog.Logger) *Hub {
-	return &Hub{b: b, js: b.JetStream(), log: log}
+	return &Hub{b: b, js: b.JetStream(), log: log, maxAckPending: maxAckPending}
 }
 
 // Publish stores m in the stream and returns its stream sequence and the
@@ -346,6 +415,11 @@ type Feed struct {
 	// subject. Only the subject is kept, not the message.
 	mu      sync.Mutex
 	pending map[uint64]string
+	// targeted marks the pending sequences that are targeted messages.
+	targeted map[uint64]bool
+	// skipped maps each message not delivered to this reader, and not yet
+	// acked by the feed, to its ack subject.
+	skipped map[uint64]string
 	// sendMu guards sending on acks against Stop closing it: Ack holds it
 	// shared, Stop exclusively.
 	sendMu  sync.RWMutex
@@ -360,12 +434,23 @@ type Feed struct {
 // consumer is created on first use, starting at since (when the agent
 // joined the workspace), and otherwise reset to its ack floor, so a
 // reconnect resumes after the last acknowledged message without gaps or
-// redelivered acknowledged messages. deliver runs on one goroutine, in
-// order; it must not block. onAck is called after each ack is stored.
+// redelivered acknowledged messages, provided the previous Feed has been
+// stopped (Stop returns only once its pull subscription is gone). deliver runs on one goroutine, in
+// order; it must not block. onAck is called after each ack is stored,
+// with the highest workspace-wide message that ack covered, so the caller
+// can announce how far the agent has read without ever naming a targeted
+// message. An ack that covered only targeted messages
+// calls nothing.
+//
+// Only messages reader may read are delivered (Message.VisibleTo). One it
+// may not read, or can't be parsed, is never delivered: the feed acks it
+// itself as soon as no delivered message below it is still unacked, so
+// skipped messages never fill the ack window (a member sending thousands
+// of targeted messages can't stall anyone else's feed).
 //
 // Only one Feed per membership may run at a time: the caller makes a new
 // connection replace the old one.
-func (h *Hub) Subscribe(ctx context.Context, membershipID, workspaceID string, since time.Time,
+func (h *Hub) Subscribe(ctx context.Context, membershipID, workspaceID string, since time.Time, reader Recipient,
 	deliver func(seq uint64, data []byte), onAck func(seq uint64)) (*Feed, error) {
 	if !ValidID(membershipID) || !ValidID(workspaceID) {
 		return nil, errors.New("messaging: invalid membership or workspace ID")
@@ -383,7 +468,7 @@ func (h *Hub) Subscribe(ctx context.Context, membershipID, workspaceID string, s
 			OptStartTime:      &start,
 			AckPolicy:         jetstream.AckAllPolicy,
 			AckWait:           ackWait,
-			MaxAckPending:     maxAckPending,
+			MaxAckPending:     h.maxAckPending,
 			InactiveThreshold: inactiveThreshold,
 		})
 		if err != nil {
@@ -401,7 +486,7 @@ func (h *Hub) Subscribe(ctx context.Context, membershipID, workspaceID string, s
 	}
 
 	f := &Feed{
-		cons: cons, From: from, nc: h.b.Conn(), pending: map[uint64]string{},
+		cons: cons, From: from, nc: h.b.Conn(), pending: map[uint64]string{}, targeted: map[uint64]bool{}, skipped: map[uint64]string{},
 		acks: make(chan uint64, 1024), done: make(chan struct{}), onAck: onAck, log: h.log,
 	}
 	f.cc, err = cons.Consume(func(m jetstream.Msg) {
@@ -411,8 +496,21 @@ func (h *Hub) Subscribe(ctx context.Context, membershipID, workspaceID string, s
 			return
 		}
 		seq := meta.Sequence.Stream
+		var msg Message
+		if err := json.Unmarshal(m.Data(), &msg); err != nil {
+			h.log.Warn("unreadable message not delivered", "seq", seq, "err", err)
+			f.skip(seq, m.Reply())
+			return
+		}
+		if !msg.VisibleTo(reader.Kind, reader.ID) {
+			f.skip(seq, m.Reply())
+			return
+		}
 		f.mu.Lock()
 		f.pending[seq] = m.Reply()
+		if msg.To != nil {
+			f.targeted[seq] = true
+		}
 		f.mu.Unlock()
 		deliver(seq, m.Data())
 	}, jetstream.PullMaxMessages(pullBatch), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
@@ -450,10 +548,18 @@ func (f *Feed) ackLoop() {
 	for seq := range f.acks {
 		f.mu.Lock()
 		reply, ok := f.pending[seq]
+		// announce is the highest workspace-wide message this cumulative
+		// ack covers: the one onAck may tell the workspace about. A
+		// targeted one is never announced.
+		var announce uint64
 		if ok {
 			for s := range f.pending {
 				if s <= seq {
+					if !f.targeted[s] && s > announce {
+						announce = s
+					}
 					delete(f.pending, s)
+					delete(f.targeted, s)
 				}
 			}
 		}
@@ -468,9 +574,51 @@ func (f *Feed) ackLoop() {
 			f.log.Warn("ack failed", "seq", seq, "err", err)
 			continue
 		}
-		if f.onAck != nil {
-			f.onAck(seq)
+		if f.onAck != nil && announce != 0 {
+			f.onAck(announce)
 		}
+	}
+}
+
+// skip records a message the reader doesn't get, then acks what can be.
+func (f *Feed) skip(seq uint64, reply string) {
+	f.mu.Lock()
+	f.skipped[seq] = reply
+	f.mu.Unlock()
+	f.ackSkipped()
+}
+
+// ackSkipped acks the highest skipped message below every delivered,
+// unacked one. The consumer acks cumulatively (AckAll), so that one ack
+// covers every skipped message below it and never a delivered message the
+// agent hasn't acked yet.
+func (f *Feed) ackSkipped() {
+	f.mu.Lock()
+	var low uint64 // the lowest delivered, unacked sequence; 0 when none
+	for s := range f.pending {
+		if low == 0 || s < low {
+			low = s
+		}
+	}
+	var top uint64
+	for s := range f.skipped {
+		if (low == 0 || s < low) && s > top {
+			top = s
+		}
+	}
+	if top == 0 {
+		f.mu.Unlock()
+		return
+	}
+	reply := f.skipped[top]
+	for s := range f.skipped {
+		if s <= top {
+			delete(f.skipped, s)
+		}
+	}
+	f.mu.Unlock()
+	if err := f.nc.Publish(reply, []byte("+ACK")); err != nil {
+		f.log.Warn("ack of a skipped message failed", "seq", top, "err", err)
 	}
 }
 
@@ -479,6 +627,19 @@ func (f *Feed) ackLoop() {
 // It is safe to call Ack during or after Stop: the ack is refused.
 func (f *Feed) Stop() {
 	f.cc.Stop()
+	// The library's Stop only tells its pull goroutine to unsubscribe, and
+	// until that has happened the server still holds this feed's pull
+	// request. A Subscribe that resets the consumer in that window would
+	// have the server hand an unacked message to this stopped feed, which
+	// drops it, and nothing would resend it for ackWait. Closed reports
+	// the subscription gone, after which the server skips that request.
+	gone := time.NewTimer(feedStopWait)
+	select {
+	case <-f.cc.Closed():
+	case <-gone.C:
+		f.log.Warn("feed stop: the pull subscription is still open; a resubscribe now may miss an unacked message until the next reconnect", "wait", feedStopWait)
+	}
+	gone.Stop()
 	f.sendMu.Lock()
 	if !f.stopped {
 		f.stopped = true
@@ -582,7 +743,7 @@ func (h *Hub) RunArchiver(ctx context.Context, st Archiver) error {
 			ID: msg.ID, OrgID: msg.OrgID, WorkspaceID: msg.WorkspaceID,
 			AuthorKind: msg.Author.Kind, AuthorID: msg.Author.ID, AuthorFrom: m.Headers().Get(authorFromHeader),
 			Body: msg.Body, Payload: msg.Payload, ThreadRootID: msg.ThreadID,
-			CreatedAt: msg.CreatedAt, Trk: msg.Trk, StreamSeq: meta.Sequence.Stream,
+			CreatedAt: msg.CreatedAt, Trk: msg.Trk, StreamSeq: meta.Sequence.Stream, To: msg.To,
 		})
 		cancel()
 		if err != nil {

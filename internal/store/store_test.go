@@ -12,6 +12,7 @@ import (
 )
 
 func TestMigrationsAreIdempotent(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		storetest.Open(t, b)
 		st := storetest.Open(t, b) // second open re-runs migrate with nothing to do
@@ -22,6 +23,7 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 }
 
 func TestLocalUsers(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		ctx := context.Background()
 		st := storetest.Open(t, b)
@@ -58,6 +60,7 @@ func TestLocalUsers(t *testing.T) {
 }
 
 func TestOIDCUsersLinkByIssuerAndSubject(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		ctx := context.Background()
 		st := storetest.Open(t, b)
@@ -88,6 +91,7 @@ func TestOIDCUsersLinkByIssuerAndSubject(t *testing.T) {
 }
 
 func TestConcurrentFirstOIDCSignInMakesOneUser(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		ctx := context.Background()
 		st := storetest.Open(t, b)
@@ -118,6 +122,7 @@ func TestConcurrentFirstOIDCSignInMakesOneUser(t *testing.T) {
 }
 
 func TestSessions(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		ctx := context.Background()
 		st := storetest.Open(t, b)
@@ -183,6 +188,7 @@ func TestSessions(t *testing.T) {
 }
 
 func TestOpenRejectsUnknownScheme(t *testing.T) {
+	t.Parallel()
 	for _, u := range []string{"mysql://x", "", "sqlite://"} {
 		if _, err := store.Open(context.Background(), u); err == nil {
 			t.Errorf("Open(%q) succeeded; want an error", u)

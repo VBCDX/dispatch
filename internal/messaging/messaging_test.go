@@ -16,9 +16,38 @@ import (
 	"github.com/VBCDX/dispatch/internal/store"
 )
 
+// waitBound is how long a wait inside one of these tests may take: long
+// enough that a loaded runner cannot trip it, short enough that a real hang
+// fails as this one test with its own message, rather than at the package
+// deadline, which throws away every other test's result.
+const waitBound = 2 * time.Minute
+
+// testCtx is the context for a test's waits and for every JetStream call
+// made under it. A JetStream request whose context carries no deadline gets
+// the client's own five-second default (jetstream.defaultAPITimeout in
+// nats.go), which a loaded runner can exceed: a stream create or a publish
+// then fails with "context deadline exceeded" and the test reports a broken
+// bus. With this deadline the request waits as long as the test may, and a
+// call that really hangs still fails here.
+func testCtx(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	d := waitBound
+	if dl, ok := t.Deadline(); ok {
+		if left := time.Until(dl) - time.Second; left < d {
+			d = left
+		}
+	}
+	if d < time.Second {
+		d = time.Second
+	}
+	return context.WithTimeout(t.Context(), d)
+}
+
 func newHub(t *testing.T) *Hub {
 	t.Helper()
-	b, err := bus.Start(context.Background(), bus.Options{StoreDir: t.TempDir()})
+	ctx, cancel := testCtx(t)
+	t.Cleanup(cancel)
+	b, err := bus.Start(ctx, bus.Options{StoreDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,11 +57,13 @@ func newHub(t *testing.T) *Hub {
 
 func publish(t *testing.T, h *Hub, ws, body string) uint64 {
 	t.Helper()
+	ctx, cancel := testCtx(t)
+	defer cancel()
 	m, err := NewMessage("org_1", ws, Author{Kind: "agent", ID: "ag_1", Label: "a"}, body, nil, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	seq, _, err := h.Publish(context.Background(), m)
+	seq, _, err := h.Publish(ctx, m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,10 +74,11 @@ func publish(t *testing.T, h *Hub, ws, body string) uint64 {
 // last ack; an ack racing Stop is refused, never a panic.
 func TestFeedResumesAfterAckAndSurvivesLateAcks(t *testing.T) {
 	h := newHub(t)
-	ctx := context.Background()
+	ctx, cancel := testCtx(t)
+	defer cancel()
 	got := make(chan uint64, 10)
 	var acked sync.WaitGroup
-	f, err := h.Subscribe(ctx, "wm_1", "ws_a", time.Now().Add(-time.Minute), func(seq uint64, _ []byte) { got <- seq }, func(uint64) { acked.Done() })
+	f, err := h.Subscribe(ctx, "wm_1", "ws_a", time.Now().Add(-time.Minute), Recipient{Kind: "agent", ID: "ag_1"}, func(seq uint64, _ []byte) { got <- seq }, func(uint64) { acked.Done() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +91,8 @@ func TestFeedResumesAfterAckAndSurvivesLateAcks(t *testing.T) {
 			if seq != want {
 				t.Fatalf("delivered %d, want %d", seq, want)
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("nothing delivered")
+		case <-ctx.Done():
+			t.Fatalf("seq %d never delivered: %v", want, ctx.Err())
 		}
 	}
 	acked.Add(1)
@@ -74,7 +106,7 @@ func TestFeedResumesAfterAckAndSurvivesLateAcks(t *testing.T) {
 	}
 	f.Stop() // twice is fine
 
-	f, err = h.Subscribe(ctx, "wm_1", "ws_a", time.Time{}, func(seq uint64, _ []byte) { got <- seq }, nil)
+	f, err = h.Subscribe(ctx, "wm_1", "ws_a", time.Time{}, Recipient{Kind: "agent", ID: "ag_1"}, func(seq uint64, _ []byte) { got <- seq }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,8 +119,8 @@ func TestFeedResumesAfterAckAndSurvivesLateAcks(t *testing.T) {
 		if seq != s2 {
 			t.Errorf("after resume delivered %d, want %d", seq, s2)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("nothing delivered after resume")
+	case <-ctx.Done():
+		t.Fatalf("seq %d never delivered after resume: %v", s2, ctx.Err())
 	}
 }
 
@@ -122,10 +154,10 @@ func (f archiveFunc) ArchiveMessage(ctx context.Context, m store.ArchivedMessage
 // An archiver consumer made before per-message subjects (one filter,
 // ws.*.msg) is updated in place on the next start, and then archives
 // messages on both subjects: the ones still on the old subject and the new
-// ones. The webhook matcher's consumer takes the same filters.
+// ones.
 func TestArchiverUpgradesItsConsumerToPerMessageSubjects(t *testing.T) {
 	h := newHub(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := testCtx(t)
 	defer cancel()
 	if _, err := h.js.CreateConsumer(ctx, bus.MessagesStream, jetstream.ConsumerConfig{
 		Durable: archiverName, FilterSubject: "ws.*.msg", AckPolicy: jetstream.AckExplicitPolicy,
@@ -157,8 +189,8 @@ func TestArchiverUpgradesItsConsumerToPerMessageSubjects(t *testing.T) {
 			seen[b] = true
 		case err := <-done:
 			t.Fatalf("archiver stopped: %v", err)
-		case <-time.After(10 * time.Second):
-			t.Fatalf("archived %v, want both subjects", seen)
+		case <-ctx.Done():
+			t.Fatalf("archived %v, want both subjects: %v", seen, ctx.Err())
 		}
 	}
 	if !seen["old subject"] || !seen["new subject"] {
@@ -170,5 +202,25 @@ func TestArchiverUpgradesItsConsumerToPerMessageSubjects(t *testing.T) {
 	}
 	if f := info.CachedInfo().Config.FilterSubjects; !slices.Equal(f, bus.MessageSubjects()) {
 		t.Fatalf("archiver filters = %v, want %v", f, bus.MessageSubjects())
+	}
+}
+
+// When Stop returns, the feed's pull subscription is gone, so the server no
+// longer holds a request for it: a Subscribe that resets the consumer right
+// after hands every unacked message to the new feed, none to the old one.
+func TestStopReleasesThePullSubscription(t *testing.T) {
+	h := newHub(t)
+	ctx := context.Background()
+	for i := range 200 {
+		f, err := h.Subscribe(ctx, "wm_1", "ws_a", time.Now().Add(-time.Minute), Recipient{Kind: "agent", ID: "ag_1"}, func(uint64, []byte) {}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Stop()
+		select {
+		case <-f.cc.Closed():
+		default:
+			t.Fatalf("stop %d returned with the pull subscription still open", i+1)
+		}
 	}
 }

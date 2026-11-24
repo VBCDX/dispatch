@@ -1,0 +1,3 @@
+# First-party names, and the files that may hold them. Format: name<TAB>text, file<TAB>path.
+# Dispatch special-cases no first-party integration: it talks only to the control plane it is
+# linked to and to its own database, so it declares none.

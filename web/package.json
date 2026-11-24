@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build && touch dist/.gitkeep",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run --coverage"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -22,6 +22,7 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
+    "@vitest/coverage-v8": "5.0.3",
     "jsdom": "^30.1.2",
     "typescript": "~6.0.2",
     "vite": "^8.3.0",

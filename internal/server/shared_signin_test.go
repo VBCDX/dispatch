@@ -98,6 +98,7 @@ func (h *harness) backchannel(token string) int {
 // Signed in to another app (the provider session exists): a fresh browser
 // is signed in to Dispatch without being asked.
 func TestSilentSignInJoinsProviderSession(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthZitadel, nil)
 		c := h.client()
@@ -125,6 +126,7 @@ func TestSilentSignInJoinsProviderSession(t *testing.T) {
 // No provider session: login_required brings the browser back to the
 // sign-in page, quietly, and it is not tried again.
 func TestSilentSignInLoginRequiredDoesNotLoop(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthBoth, nil)
 	h.idp.SetSession("")
 	c := h.client()
@@ -155,6 +157,7 @@ func TestSilentSignInLoginRequiredDoesNotLoop(t *testing.T) {
 // A silent attempt that fails for any other reason (a provider error, a
 // tampered callback) also lands quietly on the sign-in page.
 func TestSilentSignInOtherErrorsFallBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	h.idp.IDTokenClaims = func(claims map[string]any) { claims["aud"] = "some-other-app" }
 	c := h.client()
@@ -183,6 +186,7 @@ func TestSilentSignInOtherErrorsFallBack(t *testing.T) {
 // Someone who signed out on purpose is not signed straight back in, even
 // though the provider session (from another app) is still there.
 func TestNoSilentSignInAfterSignOut(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	c := h.client()
 	me := h.zitadelSignIn(c)
@@ -207,6 +211,7 @@ func TestNoSilentSignInAfterSignOut(t *testing.T) {
 }
 
 func TestLocalSignOutAlsoBlocksSilentSignIn(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthBoth, nil)
 	h.createUser("alex@example.com", testPassword)
 	c := h.client()
@@ -220,6 +225,7 @@ func TestLocalSignOutAlsoBlocksSilentSignIn(t *testing.T) {
 // A valid logout token ends every Dispatch session from that provider
 // session, and nothing else; the old cookie stops working.
 func TestBackchannelLogoutEndsMatchingSessions(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthZitadel, nil)
 		sidA := h.idp.SessionID()
@@ -268,6 +274,7 @@ func TestBackchannelLogoutEndsMatchingSessions(t *testing.T) {
 }
 
 func TestBackchannelLogoutRejectsBadTokens(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	c := h.client()
 	h.zitadelSignIn(c)
@@ -374,6 +381,7 @@ func TestBackchannelLogoutRejectsBadTokens(t *testing.T) {
 
 // The ended session's WebSockets close too, as on an ordinary sign-out.
 func TestBackchannelLogoutClosesWebSockets(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	c := h.client()
 	h.zitadelSignIn(c)
@@ -389,6 +397,7 @@ func TestBackchannelLogoutClosesWebSockets(t *testing.T) {
 }
 
 func TestBackchannelLogoutNeedsZitadel(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	res, err := http.PostForm(h.ts.URL+"/auth/oidc/backchannel-logout", url.Values{"logout_token": {"x"}})
 	if err != nil {
@@ -401,6 +410,7 @@ func TestBackchannelLogoutNeedsZitadel(t *testing.T) {
 }
 
 func TestSuiteAppsInAuthConfig(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	if got := h.authConfig(h.client()); got.SilentSignIn || len(got.SuiteApps) != 0 {
 		t.Fatalf("local mode, no SUITE_APPS: %+v", got)

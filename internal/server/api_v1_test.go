@@ -82,6 +82,7 @@ func workspaceIDs(ws []workspaceJSON) []string {
 }
 
 func TestAPIv1RequiresSession(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		for _, path := range []string{"/api/v1/orgs", "/api/v1/orgs/org_acme/workspaces", "/api/v1/orgs/org_acme/workspaces/ws_rel"} {
@@ -94,6 +95,7 @@ func TestAPIv1RequiresSession(t *testing.T) {
 }
 
 func TestAPIv1Orgs(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		got := decode[orgsResponse](t, h.get(h.as("u_mia"), "/api/v1/orgs", http.StatusOK)).Orgs
@@ -118,6 +120,7 @@ func TestAPIv1Orgs(t *testing.T) {
 }
 
 func TestAPIv1WorkspacesList(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 
@@ -128,7 +131,7 @@ func TestAPIv1WorkspacesList(t *testing.T) {
 			t.Fatalf("Dana's workspaces = %v, want %v", got, want)
 		}
 		rel := ws[1]
-		if rel.Name != "Release train" || rel.Humans != 3 || rel.Agents != 5 || rel.Waiting != 8 || rel.Webhooks != 2 || rel.BlockedAgents != 1 {
+		if rel.Name != "Release train" || rel.Humans != 3 || rel.Agents != 5 || rel.Waiting != 8 || rel.BlockedAgents != 1 {
 			t.Errorf("Release train row = %+v", rel)
 		}
 		if rel.MyRole == nil || *rel.MyRole != "workspace_admin" || !rel.CanAdmin {
@@ -170,6 +173,7 @@ func TestAPIv1WorkspacesList(t *testing.T) {
 // settings row does not) must not 500 the org list or its detail page -- the
 // read path materializes the settings row.
 func TestAPIv1WorkspaceCreatedOutsideDispatch(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		h.exec(`INSERT INTO workspaces (id, org_id, name, status, created_at, created_by_kind, created_by_id, updated_at, rev)
@@ -187,6 +191,7 @@ func TestAPIv1WorkspaceCreatedOutsideDispatch(t *testing.T) {
 }
 
 func TestAPIv1WorkspaceDetail(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		w := decode[workspaceResponse](t, h.get(h.as("u_mia"), "/api/v1/orgs/org_acme/workspaces/ws_rel", http.StatusOK)).Workspace
@@ -203,6 +208,7 @@ func TestAPIv1WorkspaceDetail(t *testing.T) {
 // Everything outside the caller's organizations is 404, exactly like an ID
 // that does not exist.
 func TestAPIv1OrgScoping(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		leo, dana, mia := h.as("u_leo"), h.as("u_dana"), h.as("u_mia")
@@ -247,6 +253,7 @@ func TestAPIv1OrgScoping(t *testing.T) {
 // The issue's acceptance path: with demo data on, a new local account signs
 // in, sees Acme Corp in the switcher and the seeded workspaces.
 func TestAPIv1DemoSignInSeesAcme(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		h.cfg.SeedDemoData = true

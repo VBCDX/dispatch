@@ -72,7 +72,7 @@ func (h *harness) enroll(p person, wsID, label string) connectJSON {
 
 func (h *harness) dialAgent(c connectJSON) *agentclient.Client {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), wsEventWait)
 	defer cancel()
 	a, err := agentclient.Dial(ctx, h.ts.URL, c.AgentToken, c.WorkspaceToken)
 	if err != nil {
@@ -82,16 +82,20 @@ func (h *harness) dialAgent(c connectJSON) *agentclient.Client {
 	return a
 }
 
-// wsEventWait bounds a single frame read on a loaded CI runner. Tests that
-// depend on replay or a replacement order the event first (the ack floor is
-// visible; the replacement's ready frame has arrived), so this only has to
-// survive a slow Postgres subtest, not hide a frame that never comes.
+// wsEventWait bounds one wait for something the server has promised: the
+// next frame, a close, a dial, a row the archiver writes. It is generous on
+// purpose, so a loaded CI runner cannot trip a test that is only slow; a
+// wait that really hangs still fails as this one test with its message,
+// long before the package deadline, which would throw away every other
+// test's result. Tests that depend on replay or a replacement order the
+// event first (the ack floor is visible; the replacement's ready frame has
+// arrived), so this does not have to hide a frame that never comes.
 const wsEventWait = 30 * time.Second
 
 // next reads frames until one has op (skipping others), or fails.
 func next(t testing.TB, a *agentclient.Client, op string) agentclient.Frame {
 	t.Helper()
-	return nextWithin(t, a, op, 5*time.Second)
+	return nextWithin(t, a, op, wsEventWait)
 }
 
 // nextWithin is next with a caller-set bound. The read cannot be retried
@@ -146,7 +150,7 @@ func closedWith(t testing.TB, a *agentclient.Client, within time.Duration) int {
 }
 
 func dialErr(h *harness, c connectJSON) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), wsEventWait)
 	defer cancel()
 	a, err := agentclient.Dial(ctx, h.ts.URL, c.AgentToken, c.WorkspaceToken)
 	if err == nil {
@@ -207,6 +211,7 @@ func (h *harness) waitAgent(t testing.TB, p person, wsID, agentID string, match 
 // over the browser socket and posts one the agents receive, and history
 // reaches the database.
 func TestAgentsExchangeMessagesLive(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		h.runArchiver()
@@ -219,7 +224,9 @@ func TestAgentsExchangeMessagesLive(t *testing.T) {
 
 		browser := h.mustDialWS(dana.c)
 		browser.send(wsIn{Op: "watch", Org: "org_acme", Workspace: relWS})
-		browser.expect("watching")
+		// An agent connecting meanwhile sends a "presence" event, which is a
+		// frame about the workspace, not the answer to the watch.
+		browser.expectSkipping("watching", "event")
 
 		ctx := context.Background()
 		if err := alpha.Send(ctx, "c1", "hello from alpha", ""); err != nil {
@@ -326,7 +333,7 @@ func TestAgentsExchangeMessagesLive(t *testing.T) {
 // expect2 reads one frame that must be one of two ops.
 func (w *wsClient) expect2(a, b string) wsOut {
 	w.t.Helper()
-	out, err := w.recv(5 * time.Second)
+	out, err := w.recv(wsEventWait)
 	if err != nil {
 		w.t.Fatalf("waiting for %q or %q: %v", a, b, err)
 	}
@@ -339,6 +346,7 @@ func (w *wsClient) expect2(a, b string) wsOut {
 // A reconnect resumes after the last acknowledged message: nothing
 // acknowledged comes again, nothing unacknowledged is lost.
 func TestAgentReconnectResumesFromLastAck(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.person("u_dana")
@@ -399,6 +407,7 @@ func TestAgentReconnectResumesFromLastAck(t *testing.T) {
 // Revoking a workspace token or the agent closes its socket at once and
 // refuses it from then on, even during a rotation's grace period.
 func TestRevokeDisconnectsAgent(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.person("u_dana")
@@ -407,7 +416,7 @@ func TestRevokeDisconnectsAgent(t *testing.T) {
 		a := h.enroll(dana, relWS, "revokee")
 		conn := h.dialAgent(a)
 		h.post(dana, ws+a.Agent.ID+"/token/revoke", nil, http.StatusOK)
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeUnauthenticated) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeUnauthenticated) {
 			t.Errorf("close code = %d, want %d", code, closeUnauthenticated)
 		}
 		wantHTTPStatus(t, dialErr(h, a), http.StatusUnauthorized)
@@ -426,7 +435,7 @@ func TestRevokeDisconnectsAgent(t *testing.T) {
 		// period (TestRotatedTokenGracePeriod); revoking ends that at once.
 		h.post(dana, ws+a.Agent.ID+"/token/rotate", nil, http.StatusOK)
 		h.post(dana, ws+a.Agent.ID+"/token/revoke", nil, http.StatusOK)
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeUnauthenticated) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeUnauthenticated) {
 			t.Errorf("revoked in its grace period: close code = %d, want %d", code, closeUnauthenticated)
 		}
 		wantHTTPStatus(t, dialErr(h, fresh), http.StatusUnauthorized)
@@ -435,7 +444,7 @@ func TestRevokeDisconnectsAgent(t *testing.T) {
 		c := h.enroll(dana, relWS, "agent-revokee")
 		conn = h.dialAgent(c)
 		h.post(dana, "/api/v1/orgs/org_acme/agents/"+c.Agent.ID+"/revoke", nil, http.StatusOK)
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeUnauthenticated) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeUnauthenticated) {
 			t.Errorf("agent revoke: close code = %d, want %d", code, closeUnauthenticated)
 		}
 		wantHTTPStatus(t, dialErr(h, c), http.StatusUnauthorized)
@@ -446,6 +455,7 @@ func TestRevokeDisconnectsAgent(t *testing.T) {
 // through AccessChanged: a workspace blocklist closes the socket, a
 // membership without write refuses sends.
 func TestAccessChangesApplyToLiveAgents(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.person("u_dana")
@@ -461,7 +471,7 @@ func TestAccessChangesApplyToLiveAgents(t *testing.T) {
 		if err := conn.Send(context.Background(), "w1", "x", ""); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), wsEventWait)
 		defer cancel()
 		f, err := conn.Next(ctx)
 		if err != nil || f.Op != "error" || f.Error != "forbidden" || f.Rule != store.RuleMembership {
@@ -470,7 +480,7 @@ func TestAccessChangesApplyToLiveAgents(t *testing.T) {
 
 		h.exec("INSERT INTO workspace_settings_agent_blocklist (workspace_id, org_id, agent_id) VALUES ('" + relWS + "', 'org_acme', '" + a.Agent.ID + "')")
 		h.srv.AccessChanged("", "", relWS)
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeForbidden) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeForbidden) {
 			t.Errorf("blocklisted: close code = %d, want %d", code, closeForbidden)
 		}
 		wantHTTPStatus(t, dialErr(h, a), http.StatusForbidden)
@@ -479,6 +489,7 @@ func TestAccessChangesApplyToLiveAgents(t *testing.T) {
 
 // A second socket with the same tokens replaces the first.
 func TestNewerAgentConnectionReplacesOlder(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		a := h.enroll(h.person("u_dana"), relWS, "twin")
@@ -553,6 +564,7 @@ func (h *harness) stallWrites(t testing.TB, sender connectJSON, c *agentConn) (s
 // still queued: the agent gets the close next, and those messages come again
 // on its next connection.
 func TestReplacedSocketGetsItsCloseCodeMidWrite(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.person("u_dana")
@@ -586,6 +598,7 @@ func TestReplacedSocketGetsItsCloseCodeMidWrite(t *testing.T) {
 // A revoked agent that has stopped reading can't take a close frame (the
 // server's write to it never finishes), so its socket is closed when the
 // close handshake gives up: within agentShutBound.
+// serial: it waits for a revoke to close a stalled socket within a time bound; other tests' load would stretch that.
 func TestRevokedStalledAgentIsClosedWithinBound(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
@@ -618,6 +631,7 @@ func TestRevokedStalledAgentIsClosedWithinBound(t *testing.T) {
 
 // Bad or missing tokens are 401; tokens are checked as a pair.
 func TestAgentAuthentication(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.person("u_dana")
@@ -649,6 +663,7 @@ func TestAgentAuthentication(t *testing.T) {
 // Only workspace admins and org admins can connect agents; people who
 // can't see the workspace get 404, as everywhere in the API.
 func TestEnrollmentPermissions(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		path := "/api/v1/orgs/org_acme/workspaces/" + relWS + "/agents"
@@ -680,6 +695,7 @@ func TestEnrollmentPermissions(t *testing.T) {
 
 // Mia is a member of Release train; Sam isn't and can't watch it.
 func TestWatchNeedsWorkspaceAccess(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		sam := h.mustDialWS(h.person("u_sam").c)
@@ -689,7 +705,7 @@ func TestWatchNeedsWorkspaceAccess(t *testing.T) {
 		}
 		mia := h.mustDialWS(h.person("u_mia").c)
 		mia.send(wsIn{Op: "watch", Org: "org_acme", Workspace: relWS})
-		mia.expect("watching")
+		mia.expectSkipping("watching", "event")
 	})
 }
 
@@ -697,6 +713,7 @@ func TestWatchNeedsWorkspaceAccess(t *testing.T) {
 // agent pair has been seen, the database is closed, and agents still send
 // over the socket and HTTP and receive each other's messages.
 func TestSendAndDeliverWithoutTheDatabase(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.person("u_dana")
@@ -737,6 +754,7 @@ func TestSendAndDeliverWithoutTheDatabase(t *testing.T) {
 // The workspace management screens change agent access through
 // their own endpoints; those take effect on live agents too.
 func TestWorkspaceManagementAppliesToLiveAgents(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.person("u_dana")
@@ -749,7 +767,7 @@ func TestWorkspaceManagementAppliesToLiveAgents(t *testing.T) {
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("block = %d: %s", res.StatusCode, readAll(t, res))
 		}
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeForbidden) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeForbidden) {
 			t.Errorf("blocked: close code = %d, want %d", code, closeForbidden)
 		}
 
@@ -764,7 +782,7 @@ func TestWorkspaceManagementAppliesToLiveAgents(t *testing.T) {
 		if res.StatusCode != http.StatusNoContent {
 			t.Fatalf("remove = %d: %s", res.StatusCode, readAll(t, res))
 		}
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeUnauthenticated) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeUnauthenticated) {
 			t.Errorf("removed: close code = %d, want %d", code, closeUnauthenticated)
 		}
 

@@ -8,6 +8,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nats-io/nats.go"
+
+	"github.com/VBCDX/dispatch/internal/messaging"
 )
 
 type wsConn struct {
@@ -200,6 +202,9 @@ func (c *wsConn) watch(ctx context.Context, in wsIn) {
 	wsID := in.Workspace
 	stop, err := c.srv.hub.Watch(ctx, wsID,
 		func(seq uint64, data []byte) {
+			if !watchVisible(data, c.user) {
+				return
+			}
 			c.sendJSON(wsOut{Op: "message", Workspace: wsID, Seq: seq, Data: data})
 		},
 		func(data []byte) { c.sendJSON(wsOut{Op: "event", Workspace: wsID, Data: data}) })
@@ -287,4 +292,16 @@ func (r *browserRegistry) all() []*wsConn {
 		out = append(out, c)
 	}
 	return out
+}
+
+// watchVisible reports whether the signed-in user may see a watched
+// message: the stream carries targeted messages too, so
+// each one is read before it is forwarded. One that can't be read is
+// never forwarded.
+func watchVisible(data []byte, userID string) bool {
+	var m messaging.Message
+	if err := json.Unmarshal(data, &m); err != nil {
+		return false
+	}
+	return m.VisibleTo("user", userID)
 }

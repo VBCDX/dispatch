@@ -3,7 +3,8 @@
 #   ci/release-tag.sh TAG COMMIT     prints the release version (TAG without its `v`)
 # Refuses unless TAG is v<semver>, is an annotated tag, names itself TAG, points at COMMIT,
 # and COMMIT is on main; and, once main's release/allowed_signers lists a signer, is signed by
-# a key in it (git's SSH signing). While main's file is missing or empty the signature is not checked; every other check still is. The file is always
+# a key in it (git's SSH signing). While main's file is missing or empty (a development
+# release) the signature is not checked; every other check still is. The file is always
 # read from origin/main, never from the checkout: CI runs this from the tagged tree, which may be
 # an older main commit from before the first signer.
 # COMMIT may be the commit or the tag object (it is peeled), so the check holds whichever

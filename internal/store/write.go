@@ -476,7 +476,7 @@ func sameIntPtr(a, b *int) bool {
 // list, its agents' workspace tokens are revoked, and its audit rows keep
 // resolving its name.
 func (s *Store) DeleteWorkspace(ctx context.Context, orgID, wsID string, by Actor, now time.Time) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if err := s.lockOrg(ctx, tx, orgID); err != nil {
 			return err
 		}
@@ -508,6 +508,12 @@ func (s *Store) DeleteWorkspace(ctx context.Context, orgID, wsID string, by Acto
 		})
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	// The rows moved off active; the next link request reads them again and
+	// refuses the pair, so there is nothing to invalidate here.
+	return nil
 }
 
 /* ---------------------------------------------------------------------- */

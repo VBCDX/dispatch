@@ -51,6 +51,7 @@ func refusedNow(t testing.TB, h *harness, c connectJSON) {
 // Rotating a workspace token or an agent token leaves the old one working
 // for 10 minutes, connected or not; then it stops and its socket closes.
 func TestRotatedTokenGracePeriod(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		clock := h.clock()
@@ -90,7 +91,7 @@ func TestRotatedTokenGracePeriod(t *testing.T) {
 		// the new ones carry on.
 		clock.advance(2 * time.Minute)
 		h.srv.AccessChanged(old.Agent.ID, "", "")
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeUnauthenticated) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeUnauthenticated) {
 			t.Errorf("after the grace period: close code = %d, want %d", code, closeUnauthenticated)
 		}
 		refusedNow(t, h, old)
@@ -104,6 +105,7 @@ func TestRotatedTokenGracePeriod(t *testing.T) {
 // agent is revoked, or it is rotated again; a revoked workspace token gets
 // no grace period when it is rotated.
 func TestRevokeEndsGracePeriod(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.person("u_dana")
@@ -117,7 +119,7 @@ func TestRevokeEndsGracePeriod(t *testing.T) {
 		// Rotating again: the first token stops now, the second has the
 		// grace period.
 		r2 := decode[connectJSON](t, h.post(dana, ws+a.Agent.ID+"/token/rotate", nil, http.StatusOK))
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeUnauthenticated) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeUnauthenticated) {
 			t.Errorf("rotated twice: close code = %d, want %d", code, closeUnauthenticated)
 		}
 		refusedNow(t, h, a)
@@ -126,7 +128,7 @@ func TestRevokeEndsGracePeriod(t *testing.T) {
 		conn = h.dialAgent(second)
 
 		h.post(dana, ws+a.Agent.ID+"/token/revoke", nil, http.StatusOK)
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeUnauthenticated) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeUnauthenticated) {
 			t.Errorf("revoked: close code = %d, want %d", code, closeUnauthenticated)
 		}
 		refusedNow(t, h, second)
@@ -146,7 +148,7 @@ func TestRevokeEndsGracePeriod(t *testing.T) {
 		h.post(dana, "/api/v1/orgs/org_acme/agents/"+c.Agent.ID+"/token/rotate", nil, http.StatusOK)
 		conn = h.dialAgent(c)
 		h.post(dana, "/api/v1/orgs/org_acme/agents/"+c.Agent.ID+"/revoke", nil, http.StatusOK)
-		if code := closedWith(t, conn, 3*time.Second); code != int(closeUnauthenticated) {
+		if code := closedWith(t, conn, wsEventWait); code != int(closeUnauthenticated) {
 			t.Errorf("agent revoked: close code = %d, want %d", code, closeUnauthenticated)
 		}
 		refusedNow(t, h, c)
@@ -180,7 +182,7 @@ func (h *harness) say(p person, org, wsID, body string) {
 func nextMessage(t testing.TB, w *wsClient) wsOut {
 	t.Helper()
 	for {
-		f, err := w.recv(5 * time.Second)
+		f, err := w.recv(wsEventWait)
 		if err != nil {
 			t.Fatalf("waiting for a message frame: %v", err)
 		}
@@ -198,6 +200,7 @@ func nextMessage(t testing.TB, w *wsClient) wsOut {
 // longer an org admin, removed from the org, or the workspace deleted.
 // Watches they still may see carry on.
 func TestRemovedPeopleStopWatching(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana, leo := h.person("u_dana"), h.person("u_leo")
@@ -287,6 +290,7 @@ func (h *harness) fallbackRows(wsID string) []auditJSON {
 // records that the org's Owners and userAdmins became its default admins.
 // Losing one of two named admins records nothing.
 func TestAuditDefaultAdminFallback(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana, ravi := h.as("u_dana"), h.as("u_ravi")
@@ -386,6 +390,7 @@ func orgStatus(t testing.TB, h *harness, c *http.Client, orgID string) (role, st
 // invitation is revoked or 7 days have passed. Someone already in the
 // organization can't use it.
 func TestInvitationLinks(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthBoth, nil)
 		if _, err := seed.Load(context.Background(), h.st, time.Now()); err != nil {
@@ -480,6 +485,7 @@ func TestInvitationLinks(t *testing.T) {
 // Max-Age or Expires. A browser that kept only its persistent cookies
 // (closed and reopened) tries silent sign-in again.
 func TestSignOutSkipsSilentSignInUntilBrowserCloses(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthBoth, nil)
 		h.createUser("alex@example.com", testPassword)

@@ -48,6 +48,11 @@ var (
 type Store struct {
 	db      *sql.DB
 	dialect Dialect
+
+	// adoptHook, when a test sets it, is called before each adoption
+	// transaction runs, so an in-package test can count the writes for this
+	// store alone.
+	adoptHook func()
 }
 
 // execer is implemented by *sql.DB and *sql.Tx, so a helper can run both on

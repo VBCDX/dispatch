@@ -159,18 +159,6 @@ func TestSeedDemoData(t *testing.T) {
 	}
 }
 
-func TestWebhookAllowPrivate(t *testing.T) {
-	for v, want := range map[string]bool{"": false, "false": false, "0": false, "true": true, "TRUE": true, "1": true} {
-		c, err := load(env(map[string]string{"WEBHOOK_ALLOW_PRIVATE": v}))
-		if err != nil || c.WebhookAllowPrivate != want {
-			t.Errorf("WEBHOOK_ALLOW_PRIVATE=%q: WebhookAllowPrivate = %v, %v; want %v", v, c != nil && c.WebhookAllowPrivate, err, want)
-		}
-	}
-	if _, err := load(env(map[string]string{"WEBHOOK_ALLOW_PRIVATE": "yes"})); err == nil {
-		t.Error("WEBHOOK_ALLOW_PRIVATE=yes accepted")
-	}
-}
-
 func TestSuiteApps(t *testing.T) {
 	c, err := load(env(map[string]string{"SUITE_APPS": " Dispatch=https://dispatch.example.com , Keyhole=https://keyhole.example.com/,"}))
 	if err != nil {
@@ -193,7 +181,7 @@ func TestSuiteApps(t *testing.T) {
 	}
 }
 
-// Control-plane mode (E2b) is all four settings or none, and the control URL is the
+// Control-plane mode is all four settings or none, and the control URL is the
 // tunnel listener's https://host:port.
 func TestControlPlaneModeSettings(t *testing.T) {
 	full := map[string]string{

@@ -35,6 +35,9 @@ type linkT struct {
 	fetches atomic.Int64
 }
 
+// testReader may read every workspace-wide message.
+var testReader = store.Recipient{Kind: "user", ID: "u_reader"}
+
 func newLinkT(t *testing.T, b storetest.Backend) *linkT {
 	t.Helper()
 	h := seededHarness(t, b)
@@ -44,7 +47,7 @@ func newLinkT(t *testing.T, b storetest.Backend) *linkT {
 		l.fetches.Add(1)
 		return l.sig.JWKS(), nil
 	}
-	l.handler = h.srv.LinkHandler(vbcdx.NewVerifier("dispatch", l.sig.JWKS()), refresh)
+	l.handler = h.srv.LinkHandler(vbcdx.NewVerifier("dispatch", l.sig.JWKS(), time.Now().Unix()), refresh)
 	return l
 }
 
@@ -99,6 +102,7 @@ func msgsPath(org, ws string) string {
 // A member sends through the link and reads back with a cursor; the rows
 // are the control plane's ids, and the author is the claims' user.
 func TestLinkSendAndListAsAControlPlaneUser(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		l := newLinkT(t, b)
 		c := member()
@@ -155,9 +159,9 @@ func TestLinkSendAndListAsAControlPlaneUser(t *testing.T) {
 		}
 		// The rows exist as the control plane's, and the archive gets the
 		// messages.
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(wsEventWait)
 		for {
-			ms, err := l.h.st.ListMessages(context.Background(), cpOrg, cpWS, store.MessageFilter{Limit: 10})
+			ms, err := l.h.st.ListMessages(context.Background(), cpOrg, cpWS, store.MessageFilter{Viewer: testReader, Limit: 10})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,6 +177,7 @@ func TestLinkSendAndListAsAControlPlaneUser(t *testing.T) {
 }
 
 func TestLinkRefusals(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		l := newLinkT(t, b)
 		p := msgsPath(cpOrg, cpWS)
@@ -260,6 +265,7 @@ func TestLinkRefusals(t *testing.T) {
 // A workspace id the control plane uses can't be adopted when Dispatch's
 // own row has it, and a control-plane workspace can't move orgs.
 func TestEnsureLinkedWorkspace(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		ctx, now := context.Background(), time.Now()
@@ -284,6 +290,7 @@ func TestEnsureLinkedWorkspace(t *testing.T) {
 // In control-plane mode Dispatch's own agent surface answers 404: agents come
 // through the control plane only.
 func TestControlPlaneModeTurnsTheAgentSurfaceOff(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		on := httptest.NewRecorder()
@@ -292,23 +299,42 @@ func TestControlPlaneModeTurnsTheAgentSurfaceOff(t *testing.T) {
 			t.Fatalf("standalone /agent/v1/me: %d", on.Code)
 		}
 		h.cfg.Link = &config.Link{Addr: "127.0.0.1:0", ControlURL: &url.URL{Scheme: "https", Host: "cp:8443"}}
+		// Every one of these routes is absent rather than switched off, so
+		// it answers exactly as an unknown path does: same code, same body.
+		unknown := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(unknown, httptest.NewRequest("GET", "/api/v1/no-such-path", nil))
+		if unknown.Code != http.StatusNotFound {
+			t.Fatalf("an unknown path: %d", unknown.Code)
+		}
 		for _, r := range []*http.Request{
 			httptest.NewRequest("GET", "/agent/v1/me", nil),
 			httptest.NewRequest("GET", "/agent/v1/ws", nil),
 			httptest.NewRequest("POST", "/agent/v1/messages", strings.NewReader(`{"body":"x"}`)),
+			// The console's agent-token surface is off too: the control
+			// plane issues agent identities in control-plane mode.
+			httptest.NewRequest("POST", "/api/v1/orgs/org_acme/workspaces/ws_rel/agents", strings.NewReader(`{}`)),
+			httptest.NewRequest("POST", "/api/v1/orgs/org_acme/workspaces/ws_rel/agents/ag_builder/token/rotate", nil),
+			httptest.NewRequest("POST", "/api/v1/orgs/org_acme/workspaces/ws_rel/agents/ag_builder/token/revoke", nil),
+			httptest.NewRequest("POST", "/api/v1/orgs/org_acme/agents/ag_builder/token/rotate", nil),
+			httptest.NewRequest("POST", "/api/v1/orgs/org_acme/agents/ag_builder/revoke", nil),
 		} {
 			rec := httptest.NewRecorder()
 			h.srv.Handler().ServeHTTP(rec, r)
 			if rec.Code != http.StatusNotFound {
 				t.Errorf("control-plane mode %s %s: %d", r.Method, r.URL.Path, rec.Code)
 			}
+			if rec.Body.String() != unknown.Body.String() {
+				t.Errorf("control-plane mode %s %s: body %q, want the unknown-route body %q",
+					r.Method, r.URL.Path, rec.Body.String(), unknown.Body.String())
+			}
 		}
 	})
 }
 
-// Every reply is a §6 envelope (vbcdx-control passes it to the CLI
+// Every reply is an op envelope (vbcdx-control passes it to the CLI
 // unchanged), and a GET's fields come from a JSON body when there is one.
 func TestLinkSpeaksTheEnvelope(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		l := newLinkT(t, b)
 		p := msgsPath(cpOrg, cpWS)
@@ -356,7 +382,7 @@ func TestLinkSpeaksTheEnvelope(t *testing.T) {
 		if code != http.StatusOK || len(data(out)["items"].([]any)) != 1 {
 			t.Fatalf("body over query: %d %v", code, out)
 		}
-		// Errors: the §6 code, exit, rule and the forwarded request id.
+		// Errors: the envelope code, exit, rule and the forwarded request id.
 		nm := member()
 		nm.Ws.Role = nil
 		for name, tc := range map[string]struct {
@@ -391,10 +417,11 @@ func TestLinkSpeaksTheEnvelope(t *testing.T) {
 	})
 }
 
-// r2 B3 and NIT 2: the unavailable/9 and internal/6 mappings. Dispatch's
+// The unavailable/9 and internal/6 mappings. Dispatch's
 // own store failing is internal; its stream failing, or the control
 // plane's keys being unreachable, is unavailable (the caller may retry).
 func TestLinkUnavailableAndInternal(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		check := func(t *testing.T, name string, code int, out map[string]any, status int, ec string, exit float64) {
 			t.Helper()
@@ -426,7 +453,7 @@ func TestLinkUnavailableAndInternal(t *testing.T) {
 
 		// The control plane's keys can't be fetched for an unknown kid.
 		l3 := newLinkT(t, b)
-		l3.handler = l3.h.srv.LinkHandler(vbcdx.NewVerifier("dispatch", nil), func(context.Context) ([]byte, error) {
+		l3.handler = l3.h.srv.LinkHandler(vbcdx.NewVerifier("dispatch", nil, time.Now().Unix()), func(context.Context) ([]byte, error) {
 			return nil, errors.New("control plane down")
 		})
 		code, out = l3.call(t, "GET", p, &c, nil)

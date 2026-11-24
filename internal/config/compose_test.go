@@ -41,7 +41,7 @@ var (
 	waitsForHealthy = regexp.MustCompile(`(?m)^    depends_on:\n      postgres:\n        condition: service_healthy\s*$`)
 )
 
-// checkComposeStartOrder is the rule: Dispatch starts only after a
+// checkComposeStartOrder is the start-order rule: Dispatch starts only after a
 // postgres healthcheck that the image's temporary init server (unix socket
 // only, listen_addresses empty) cannot pass.
 func checkComposeStartOrder(compose string) error {
@@ -70,7 +70,7 @@ func readCompose(t *testing.T) string {
 	return string(raw)
 }
 
-// TestComposePostgresHealthcheckUsesTCP pins on the real file.
+// TestComposePostgresHealthcheckUsesTCP pins the start-order rule on the real file.
 func TestComposePostgresHealthcheckUsesTCP(t *testing.T) {
 	if err := checkComposeStartOrder(readCompose(t)); err != nil {
 		t.Fatal(err)

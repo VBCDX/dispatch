@@ -23,6 +23,7 @@ const testPassword = "correct horse battery"
 // Acceptance criterion 1: sign in, see who I am, sign out, and the old
 // cookie stops working.
 func TestLocalSignInWhoAmISignOut(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthLocal, nil)
 		u := h.createUser("alex@example.com", testPassword)
@@ -72,6 +73,7 @@ func TestLocalSignInWhoAmISignOut(t *testing.T) {
 }
 
 func TestLocalSignInFailures(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.createUser("alex@example.com", testPassword)
 	c := h.client()
@@ -112,6 +114,7 @@ func TestLocalSignInFailures(t *testing.T) {
 // over-long one is refused with 400 before it reaches the maps — it must not
 // be stored as a multi-KiB bucket.
 func TestOverlongEmailIsRejected(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.createUser("alex@example.com", testPassword)
 	c := h.client()
@@ -151,6 +154,7 @@ func (h *harness) fastBackoff() {
 // One client is refused after accountFailLimit failures on an account, but
 // that never locks the owner out: from another address the correct
 // password still works, only slowed down.
+// serial: it times refused sign-ins against the rate limiter's delay; a loaded CPU shifts those timings.
 func TestFailedSignInsAreRateLimited(t *testing.T) {
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.behindProxy()
@@ -193,6 +197,7 @@ func TestFailedSignInsAreRateLimited(t *testing.T) {
 // per-address aggregate — that is the anti-credential-stuffing cap, and one
 // valid credential must not wipe it.
 func TestSuccessfulSignInKeepsTheAddressCount(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.behindProxy()
 	h.fastBackoff()
@@ -226,6 +231,7 @@ func TestSuccessfulSignInKeepsTheAddressCount(t *testing.T) {
 // A client must not be able to choose the address its
 // failures are counted against, by sending a different forwarding header on
 // every request.
+// serial: it times refused sign-ins against the rate limiter's delay; a loaded CPU shifts those timings.
 func TestForgedClientAddressDoesNotEvadeLimits(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -294,6 +300,7 @@ func (h *harness) tryLogin(email, password, from string, out chan<- attempt) {
 // connection open for the delay: only a few per address, and a bounded
 // number in all, wait; the rest are refused at once. The owner, at another
 // address, still gets in while an attacker's attempts are waiting.
+// serial: it asserts a refused attempt answers in under half the slow-down delay; other tests' load would stretch that.
 func TestSlowDownDoesNotHoldConnections(t *testing.T) {
 	const delay = 2 * time.Second
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
@@ -359,6 +366,7 @@ func TestSlowDownDoesNotHoldConnections(t *testing.T) {
 }
 
 func TestCSRFProtection(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.createUser("alex@example.com", testPassword)
 	c := h.client()
@@ -387,6 +395,7 @@ func TestCSRFProtection(t *testing.T) {
 }
 
 func TestSignInReplacesExistingSession(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.createUser("alex@example.com", testPassword)
 	c := h.client()
@@ -401,6 +410,7 @@ func TestSignInReplacesExistingSession(t *testing.T) {
 
 // Acceptance criterion 3, and the per-mode endpoints.
 func TestAuthConfigPerMode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode           config.AuthMode
 		local, zitadel bool
@@ -426,6 +436,7 @@ func TestAuthConfigPerMode(t *testing.T) {
 }
 
 func TestHealthAndReady(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	c := h.client()
 	if res := h.do(c, http.MethodGet, "/healthz", nil, nil); res.StatusCode != http.StatusOK {
@@ -449,6 +460,7 @@ func TestHealthAndReady(t *testing.T) {
 // HSTS is emitted only when Dispatch is served over HTTPS (the signal that
 // also sets Secure cookies) and stays a no-op on plain http.
 func TestHSTSOnlyOverHTTPS(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	c := h.client()
 	if got := h.do(c, http.MethodGet, "/healthz", nil, nil).Header.Get("Strict-Transport-Security"); got != "" {
@@ -465,6 +477,7 @@ func TestHSTSOnlyOverHTTPS(t *testing.T) {
 }
 
 func TestStaticAppAndHeaders(t *testing.T) {
+	t.Parallel()
 	web := fstest.MapFS{
 		"index.html":      {Data: []byte("<!doctype html><title>Dispatch</title>")},
 		"assets/app-1.js": {Data: []byte("console.log(1)")},
@@ -497,6 +510,7 @@ func TestStaticAppAndHeaders(t *testing.T) {
 }
 
 func TestConcurrentSignInsAreBounded(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.createUser("alex@example.com", testPassword)
 	// Fill every slot: a sign-in must wait, and gives up with 503 when the

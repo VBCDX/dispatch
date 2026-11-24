@@ -9,7 +9,7 @@ import { Callout, Footer, FormField, ImpactDialog, Modal, Select, TextInput, Tex
 import { useLoad, useSession } from '../session'
 import { Breadcrumb, Button, ErrorBox, NoAccess, PageTitle, Pill, Row, SkeletonRows, Table, Tabs, plural } from '../ui'
 
-const COLS = '1.5fr 1.4fr 1fr 1fr 0.9fr 0.8fr'
+const COLS = '1.5fr 1.4fr 1fr 1fr 0.8fr'
 
 export const isOrgAdmin = (org: Org | null) => org?.status === 'active' && (org.role === 'Owner' || org.role === 'userAdmin')
 
@@ -31,7 +31,7 @@ export function WorkspacesList() {
         Workspaces
       </PageTitle>
       <div className="mt-1 max-w-[760px] text-sm2 text-zinc-500">A workspace is a permission space: who may read and write, which agents are blocked, and a full audit of what happened. Messages are addressed to the workspace, not to a running process.</div>
-      <Table cols={COLS} head={['Name', 'Members', 'Messages · 24 h', 'Waiting on agents', 'Webhooks', 'Your role']} className="mt-5 max-w-[1080px]">
+      <Table cols={COLS} head={['Name', 'Members', 'Messages · 24 h', 'Waiting on agents', 'Your role']} className="mt-5 max-w-[1080px]">
         {workspaces.state === 'loading' ? (
           <SkeletonRows cols={COLS} />
         ) : workspaces.state === 'error' ? (
@@ -55,7 +55,6 @@ export function WorkspacesList() {
               </div>
               <div className="text-zinc-400">{w.messages_24h}</div>
               <div className={w.waiting ? 'text-amber-400' : 'text-zinc-500'}>{w.waiting ? plural(w.waiting, 'message') : 'None'}</div>
-              <div className="text-zinc-400">{w.webhooks || '—'}</div>
               <div>{w.my_role ? <Pill tone={w.my_role === 'workspace_admin' ? 'green' : 'neutral'}>{w.my_role === 'workspace_admin' ? 'admin' : 'member'}</Pill> : <span className="text-xs text-zinc-500">org admin</span>}</div>
             </Row>
           ))
@@ -245,7 +244,6 @@ export function WorkspaceDetail() {
           { to: `${base}/messages`, label: 'Messages' },
           { to: `${base}/members`, label: `Members · ${w.humans + w.agents}` },
           { to: `${base}/access`, label: 'Access' },
-          { to: `${base}/webhooks`, label: 'Webhooks' },
           { to: `${base}/context`, label: 'Context' },
           { to: `${base}/connect`, label: 'Connect' },
           { to: `${base}/audit`, label: 'Audit' },
@@ -261,7 +259,6 @@ export function WorkspaceDetail() {
         rows={[
           ['Members', `${plural(w.humans, 'human')} · ${plural(w.agents, 'agent')} — their workspace tokens stop working`, 'amber'],
           ['Messages in the last 24 h', String(w.messages_24h)],
-          ['Webhooks', String(w.webhooks)],
         ]}
         body={`It disappears from every list and its agents can’t get in. The audit log keeps the record of what happened here — org admins find it in Audit as “${w.name} (deleted)”.`}
         confirmLabel="Delete workspace"

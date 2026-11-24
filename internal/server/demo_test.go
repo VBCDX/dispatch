@@ -28,6 +28,7 @@ func demoRole(t *testing.T, st *store.Store, userID string) string {
 // With demo data on, a first sign-in joins the demo org as an Owner; later
 // sign-ins leave the membership alone, even after it was removed.
 func TestDemoDataFirstSignInJoinsDemoOrg(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthLocal, nil)
 		h.cfg.SeedDemoData = true
@@ -57,6 +58,7 @@ func TestDemoDataFirstSignInJoinsDemoOrg(t *testing.T) {
 }
 
 func TestNoDemoMembershipWhenDemoDataIsOff(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthZitadel, nil)
 		if _, err := seed.Load(context.Background(), h.st, time.Now()); err != nil {
@@ -77,6 +79,7 @@ func TestNoDemoMembershipWhenDemoDataIsOff(t *testing.T) {
 // A first Zitadel sign-in also joins, and without the demo org loaded the
 // sign-in still succeeds.
 func TestDemoDataZitadelFirstSignIn(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthZitadel, nil)
 		h.cfg.SeedDemoData = true

@@ -16,24 +16,17 @@ type Sealer struct{ aead cipher.AEAD }
 // NewSealer derives the key from secret. An empty secret gets a random key,
 // which is fine for a single process but means in-flight sign-ins fail
 // after a restart or on another instance.
-func NewSealer(secret string) (*Sealer, error) {
+func NewSealer(secret string) *Sealer {
 	var key [32]byte
 	if secret == "" {
-		if _, err := rand.Read(key[:]); err != nil {
-			return nil, err
-		}
+		// rand.Read never returns an error: it crashes the program instead.
+		_, _ = rand.Read(key[:])
 	} else {
 		key = sha256.Sum256([]byte("dispatch-sealer-v1:" + secret))
 	}
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	return &Sealer{aead: aead}, nil
+	block, _ := aes.NewCipher(key[:])
+	aead, _ := cipher.NewGCM(block)
+	return &Sealer{aead: aead}
 }
 
 // Seal encrypts plaintext; purpose is bound as associated data so a value

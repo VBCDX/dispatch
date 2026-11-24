@@ -146,9 +146,8 @@ included); **404** `not_found` for a `thread_id` that names no message in this w
 
 - Receipts are each agent's acknowledged position (`acked_seq`), not per-message receipt rows. Audience
   (`only` / `except`), tags and expiry are not in the protocol yet.
-- Webhooks are set up per workspace in the web app, not through this protocol. A workspace's messages
-  go to its webhooks off the send path, and outside systems post messages in through listeners; see
-  [webhooks.md](webhooks.md).
 - One socket per agent per workspace is enforced per server node; several nodes behind one NATS cluster
   need it enforced cluster-wide, which comes with clustering.
-- The sidecar (a NATS leaf node) and the MCP endpoint will speak this same protocol.
+- This socket protocol is the direct path (standalone mode). In control-plane mode agents reach
+  Dispatch only through the VBCDX sidecar, which forwards send and list; the server doesn't serve
+  `/agent/v1/*` there.

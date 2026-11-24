@@ -78,7 +78,7 @@ run() {
   while [ "$1" != -- ]; do vars+=("$1"); shift; done
   shift
   (cd "$work" && env PATH="$bin:$PATH" RELEASEPACK="$bin/releasepack" GITHUB_EVENT_NAME="${EVENT:-push}" GITHUB_REF="${REF:-refs/tags/v1.2.3}" \
-    GITHUB_SERVER_URL=https://forge.example "${vars[@]}" "$repo/ci/$script" "$@") > "$tmp/out.txt" 2> "$tmp/err.txt"
+    GITHUB_SERVER_URL=https://forge.example GITHUB_REPOSITORY="${REPOSITORY-example-org/dispatch}" "${vars[@]}" "$repo/ci/$script" "$@") > "$tmp/out.txt" 2> "$tmp/err.txt"
 }
 sign() { run release-ci-sign.sh MINISIGN_SECRET_KEY="${SKEY-$KEY}" "$@" -- 1.2.3 npm; }
 TTOKEN_DEFAULT=TEST-TOKEN-CANARY-0123456789
@@ -123,7 +123,7 @@ fi
 # --- publish ---------------------------------------------------------------------------------
 setup; sign
 if publish; then ok "a signed tag tree is published"; else bad "a signed tag tree is published: $(tail -n 1 "$tmp/err.txt")"; fi
-reg=https://forge.example/api/packages/VBCDX/npm/
+reg=https://forge.example/api/packages/example-org/npm/
 mapfile -t pubs < <(grep '^npm publish' "$log" | sed 's/ --userconfig [^ ]*//')
 [ "${pubs[*]}" = "npm publish npm/@vbcdx/dispatch-linux-arm64-gnu/ --registry $reg --@vbcdx:registry=$reg --tag latest npm publish npm/@vbcdx/dispatch-linux-arm64-musl/ --registry $reg --@vbcdx:registry=$reg --tag latest npm publish npm/@vbcdx/dispatch-linux-x64-gnu/ --registry $reg --@vbcdx:registry=$reg --tag latest npm publish npm/@vbcdx/dispatch-linux-x64-musl/ --registry $reg --@vbcdx:registry=$reg --tag latest npm publish npm/@vbcdx/dispatch/ --registry $reg --@vbcdx:registry=$reg --tag latest" ] \
   && ok "the four platform packages, then the meta package, to the org registry, as latest" || bad "publish calls: ${pubs[*]}"
@@ -134,8 +134,8 @@ for d in dispatch-linux-arm64-gnu dispatch-linux-arm64-musl dispatch-linux-x64-g
 mapfile -t eff < <(effective)
 [ "$(printf '%s|' "${eff[@]}")" = "$(printf '%s|' "${want[@]}")" ] && ok "npm resolves all five to Forgejo, with Forgejo's token" || bad "effective: $(printf '%s|' "${eff[@]}")"
 [ "$(grep -c '^npm-env token=present test-token=$' "$log")" = 5 ] && ok "npm has the token in its environment" || bad "npm env: $(grep npm-env "$log")"
-grep -qxF '@vbcdx:registry=https://forge.example/api/packages/VBCDX/npm/' "$tmp/npmrc-seen" \
-  && grep -qxF '//forge.example/api/packages/VBCDX/npm/:_authToken=${NPM_PUBLISH_TOKEN}' "$tmp/npmrc-seen" \
+grep -qxF "@vbcdx:registry=$reg" "$tmp/npmrc-seen" \
+  && grep -qxF "//${reg#https://}:_authToken=\${NPM_PUBLISH_TOKEN}" "$tmp/npmrc-seen" \
   && ok "the userconfig names the token's variable, not its value" || bad "npmrc: $(cat "$tmp/npmrc-seen")"
 nocanary && ok "the token is in no argv, file, log or output" || bad "the token leaked"
 conf=$(grep -m1 -o -- '--userconfig [^ ]*' "$log" | cut -d' ' -f2)
@@ -190,6 +190,9 @@ refuses_publish() {
 setup; sign; : > "$log"; EVENT=pull_request refuses_publish "a pull request" "only a v\* tag push is published" publish
 setup; sign; : > "$log"; REF=refs/heads/main refuses_publish "a push to main" "only a v\* tag push is published" publish
 setup; sign; : > "$log"; PTOKEN= refuses_publish "an empty token secret" "NPM_PUBLISH_TOKEN secret is empty" publish
+setup; sign; : > "$log"; REPOSITORY= refuses_publish "no GITHUB_REPOSITORY" "GITHUB_REPOSITORY must be owner/name" publish
+setup; sign; : > "$log"; REPOSITORY=example-org refuses_publish "a GITHUB_REPOSITORY with no name" "GITHUB_REPOSITORY must be owner/name" publish
+setup; sign; : > "$log"; REPOSITORY=/dispatch refuses_publish "a GITHUB_REPOSITORY with no owner" "GITHUB_REPOSITORY must be owner/name" publish
 setup; refuses_publish "an unsigned tree" "the tree is not signed" publish
 setup; sign; : > "$log"; TREG=$treg TTOKEN= refuses_publish "a test registry with an empty token" "NPM_TEST_REGISTRY_TOKEN secret is empty" publish
 setup; sign; : > "$log"; TREG=http://npm.test.example/ refuses_publish "a cleartext test registry" "must be an https URL ending in /" publish
@@ -230,7 +233,7 @@ assert not any("go build" in s or "go run" in s for s in steps[sign:]), "a go bu
 PY
 
 # No job a v* run reaches restores a PR-writable cache (the same
-# check as keyhole's ci/test-release-ci.sh): every job runs on a tag push, so setup-go
+# check as Keyhole's ci/test-release-ci.sh): every job runs on a tag push, so setup-go
 # is `false` or the exact tag-off expression, setup-node names no cache or the exact tag-off
 # expression; the release job is cold on every run; a step has at most one `cache:` key; no
 # actions/cache step; no step touches a cache directory or cache variable.

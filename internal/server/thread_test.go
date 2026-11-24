@@ -17,9 +17,12 @@ import (
 // A reply is stored only when its thread_id names the first message of a
 // thread in the sender's own org and workspace. Every send
 // path runs over the same rows: the web app, an agent over HTTP and over
-// its socket, the control-plane link and a listener call. A refused send stores
-// nothing.
+// its socket and the control-plane link. A refused send stores nothing.
+// relBase is the seeded workspace relWS, in the console API.
+const relBase = "/api/v1/orgs/org_acme/workspaces/" + relWS
+
 func TestReplyNeedsARootInTheSameWorkspace(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		l := newLinkT(t, b) // a seeded harness with the archiver and the link
 		h := l.h
@@ -27,7 +30,6 @@ func TestReplyNeedsARootInTheSameWorkspace(t *testing.T) {
 		dana := h.person("u_dana")
 		agentT := h.enroll(dana, relWS, "replier")
 		sock := h.dialAgent(agentT)
-		lsn := decode[createdListener](t, h.write(h.as("u_dana"), http.MethodPost, relBase+"/listeners", map[string]any{"name": "CI"}, http.StatusCreated))
 		claims := member()
 		// The archive needs real rows for the orgs and workspaces it files
 		// messages under: the link's two, and the seed's ws_inc (org_acme).
@@ -87,14 +89,6 @@ func TestReplyNeedsARootInTheSameWorkspace(t *testing.T) {
 					if e, _ := out["error"].(map[string]any); e["exit"] != float64(8) {
 						t.Errorf("link not found: %v, want exit 8", out)
 					}
-				}
-				return code
-			}},
-			{"listener", "org_acme", relWS, "ws_inc", cpOrg, cpWS, func(body, thread string) int {
-				raw, _ := json.Marshal(map[string]string{"body": body, "thread_id": thread})
-				code := h.signedPost(lsn.Listener.URL, lsn.Secret, raw).StatusCode
-				if code == http.StatusAccepted {
-					return http.StatusCreated
 				}
 				return code
 			}},
@@ -182,7 +176,9 @@ func TestReplyNeedsARootInTheSameWorkspace(t *testing.T) {
 					accepted++
 				}
 			}
-			if want := map[string]int{relWS: 12, cpWS: 3}[sc[1]]; accepted != want {
+			// Three accepted sends per path: relWS has three (web app, agent HTTP,
+			// agent socket), cpWS one (the link).
+			if want := map[string]int{relWS: 9, cpWS: 3}[sc[1]]; accepted != want {
 				t.Errorf("%s: %d accepted sends stored, want %d", sc[1], accepted, want)
 			}
 		}
@@ -193,6 +189,7 @@ func TestReplyNeedsARootInTheSameWorkspace(t *testing.T) {
 // read: the history, the archive and the thread check's archive lookup see
 // it, so an upgrade loses nothing.
 func TestMessagesFromBeforePerMessageSubjectsStillRead(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		h.runArchiver()

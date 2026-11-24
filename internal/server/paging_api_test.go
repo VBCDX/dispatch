@@ -15,6 +15,7 @@ import (
 // with the last row's created_at + id does not skip a row that shares the
 // boundary timestamp.
 func TestMessagesAPIPagesTiedTimestamps(t *testing.T) {
+	t.Parallel()
 	for _, b := range storetest.Backends(t) {
 		t.Run(b.Name, func(t *testing.T) {
 			h := seededHarness(t, b)
@@ -52,6 +53,7 @@ func TestMessagesAPIPagesTiedTimestamps(t *testing.T) {
 // The audit endpoint's before_id pass-through, over a tied pair from the
 // seeded data: the HTTP-level counterpart of the store test.
 func TestAuditAPIPagesTiedTimestamps(t *testing.T) {
+	t.Parallel()
 	for _, b := range storetest.Backends(t) {
 		t.Run(b.Name, func(t *testing.T) {
 			h := seededHarness(t, b)

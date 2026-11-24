@@ -19,6 +19,9 @@ import (
 var seedNow = time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 
 // seeded runs fn on each backend with the demo data loaded.
+// reader is a principal that may read every workspace-wide message.
+var reader = store.Recipient{Kind: "user", ID: "u_reader"}
+
 func seeded(t *testing.T, fn func(t *testing.T, ctx context.Context, st *store.Store)) {
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		ctx := context.Background()
@@ -65,6 +68,7 @@ func cursorOf(at time.Time, id string) *store.Cursor {
 }
 
 func TestReadOrgsAndPeople(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		o, err := st.GetOrg(ctx, "org_acme")
 		check(t, err)
@@ -111,6 +115,7 @@ func TestReadOrgsAndPeople(t *testing.T) {
 }
 
 func TestReadWorkspacesAndMembers(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		ws, err := st.ListWorkspaces(ctx, "org_acme", false)
 		check(t, err)
@@ -179,6 +184,7 @@ func TestReadWorkspacesAndMembers(t *testing.T) {
 // The fail-closed scanWorkspace made the whole org list (and
 // every write path that pre-reads the workspace) fail for this supported state.
 func TestWorkspaceCreatedOutsideDispatch(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		_, err := st.DB().ExecContext(ctx, `INSERT INTO workspaces
 			(id, org_id, name, status, created_at, created_by_kind, created_by_id, updated_at, rev)
@@ -217,6 +223,7 @@ func TestWorkspaceCreatedOutsideDispatch(t *testing.T) {
 }
 
 func TestReadAgents(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		agents, err := st.ListAgents(ctx, "org_acme")
 		check(t, err)
@@ -252,22 +259,23 @@ func TestReadAgents(t *testing.T) {
 }
 
 func TestReadMessages(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
-		msgs, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{})
+		msgs, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader})
 		check(t, err)
 		eq(t, "Release train messages", ids(msgs, func(m store.Message) string { return m.ID }),
 			[]string{"msg_08", "msg_07", "msg_05c", "msg_05b", "msg_06", "msg_05a", "msg_05", "msg_04", "msg_03", "msg_02", "msg_01", "msg_09"})
 
-		page, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Limit: 2})
+		page, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, Limit: 2})
 		check(t, err)
-		next, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Limit: 2, Before: cursorOf(page[1].CreatedAt, page[1].ID)})
+		next, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, Limit: 2, Before: cursorOf(page[1].CreatedAt, page[1].ID)})
 		check(t, err)
 		eq(t, "second page", ids(next, func(m store.Message) string { return m.ID }), []string{"msg_05c", "msg_05b"})
 
 		var walked []string
 		var cursor *store.Cursor
 		for {
-			p, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Limit: 3, Before: cursor})
+			p, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, Limit: 3, Before: cursor})
 			check(t, err)
 			if len(p) == 0 {
 				break
@@ -278,23 +286,23 @@ func TestReadMessages(t *testing.T) {
 		}
 		eq(t, "paging walks every message exactly once", walked, ids(msgs, func(m store.Message) string { return m.ID }))
 
-		tagged, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Tag: "deploy"})
+		tagged, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, Tag: "deploy"})
 		check(t, err)
 		eq(t, "#deploy", ids(tagged, func(m store.Message) string { return m.ID }), []string{"msg_05b", "msg_05a", "msg_05"})
 
-		thread, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{ThreadRootID: "msg_05"})
+		thread, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, ThreadRootID: "msg_05"})
 		check(t, err)
 		eq(t, "msg_05 thread", ids(thread, func(m store.Message) string { return m.ID }), []string{"msg_05a", "msg_05b", "msg_05c"})
 
-		roots, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{RootsOnly: true})
+		roots, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, RootsOnly: true})
 		check(t, err)
 		eq(t, "top-level messages", len(roots), 7)
 
-		mine, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{AuthorKind: "user", AuthorID: "u_mia"})
+		mine, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, AuthorKind: "user", AuthorID: "u_mia"})
 		check(t, err)
 		eq(t, "Mia's messages", ids(mine, func(m store.Message) string { return m.ID }), []string{"msg_08"})
 
-		none, err := st.ListMessages(ctx, "org_nw", "ws_rel", store.MessageFilter{})
+		none, err := st.ListMessages(ctx, "org_nw", "ws_rel", store.MessageFilter{Viewer: reader})
 		check(t, err)
 		eq(t, "Release train through Northwind", len(none), 0)
 
@@ -328,8 +336,9 @@ func TestReadMessages(t *testing.T) {
 // A Before cursor with ThreadRootID would page backwards (replies order
 // oldest first); it is refused instead of returning silently wrong pages.
 func TestReadMessagesRejectsBeforeWithThreadRoot(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
-		_, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{
+		_, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader,
 			ThreadRootID: "trk_tie", Before: cursorOf(time.Now(), "msg_x")})
 		if err == nil {
 			t.Fatal("ThreadRootID with Before must be refused")
@@ -340,6 +349,7 @@ func TestReadMessagesRejectsBeforeWithThreadRoot(t *testing.T) {
 // A page boundary on rows that share a timestamp must not skip the rows after
 // the boundary: the cursor carries the ID tie-break too.
 func TestReadMessagesPagesTiedTimestamps(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		// An instant no seeded message shares, so the three tied rows sort first.
 		_, err := st.DB().ExecContext(ctx, `INSERT INTO messages
@@ -349,18 +359,19 @@ func TestReadMessagesPagesTiedTimestamps(t *testing.T) {
 			       ('msg_tie_a', 'org_acme', 'ws_rel', 'user', 'u_mia', 'inline', 'tied row', 'all', 4102444800000, 'trk_tie', 0)`)
 		check(t, err)
 
-		page, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Limit: 2})
+		page, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, Limit: 2})
 		check(t, err)
 		eq(t, "first page", ids(page, func(m store.Message) string { return m.ID }), []string{"msg_tie_c", "msg_tie_b"})
 
 		last := page[len(page)-1]
-		next, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Limit: 1, Before: cursorOf(last.CreatedAt, last.ID)})
+		next, err := st.ListMessages(ctx, "org_acme", "ws_rel", store.MessageFilter{Viewer: reader, Limit: 1, Before: cursorOf(last.CreatedAt, last.ID)})
 		check(t, err)
 		eq(t, "the tied row after the boundary is not skipped", ids(next, func(m store.Message) string { return m.ID }), []string{"msg_tie_a"})
 	})
 }
 
 func TestReadReceiptsThreadsAndTags(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		rs, err := st.ListReceipts(ctx, "org_acme", "msg_01")
 		check(t, err)
@@ -398,6 +409,7 @@ func TestReadReceiptsThreadsAndTags(t *testing.T) {
 }
 
 func TestReadContextNotes(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		notes, err := st.ListContextNotes(ctx, "org_acme", "ws_rel")
 		check(t, err)
@@ -418,46 +430,6 @@ func TestReadContextNotes(t *testing.T) {
 	})
 }
 
-func TestReadWebhooks(t *testing.T) {
-	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
-		hooks, err := st.ListWebhooks(ctx, "org_acme", "ws_rel")
-		check(t, err)
-		eq(t, "Release train webhooks", ids(hooks, func(h store.Webhook) string { return h.ID + ":" + h.Mode }), []string{"wh_06:listen", "wh_05:fire"})
-
-		fire, err := st.GetWebhook(ctx, "org_acme", "wh_05")
-		check(t, err)
-		f := fire.Fire
-		if f == nil || fire.Listen != nil {
-			t.Fatalf("wh_05 = %+v, want a fire hook only", fire)
-		}
-		eq(t, "wh_05 state", f.State, "delivered")
-		eq(t, "wh_05 trigger", f.Trigger, "all-ack")
-		eq(t, "wh_05 auth", [2]any{f.AuthUser, f.HasPassword}, [2]any{"dispatch", true})
-		eq(t, "wh_05 attempts", ids(f.Attempts, func(a store.WebhookAttempt) string { return a.ID }), []string{"wa_1", "wa_2"})
-		eq(t, "wh_05 first attempt at", f.Attempts[0].At, seedNow.Add(-12*time.Minute).UnixMilli())
-
-		listen, err := st.GetWebhook(ctx, "org_acme", "wh_06")
-		check(t, err)
-		l := listen.Listen
-		if l == nil || listen.Fire != nil {
-			t.Fatalf("wh_06 = %+v, want a listener only", listen)
-		}
-		eq(t, "wh_06 listener", [4]any{l.ListenerID, l.User, l.Password.Last4, l.State}, [4]any{"lsn_8Kq2vT", "buildfarm", "x9Q2", "open"})
-		eq(t, "wh_06 calls", l.CallCount, 2)
-
-		calls, err := st.ListListenerCalls(ctx, "org_acme", "lsn_8Kq2vT", 0)
-		check(t, err)
-		eq(t, "listener calls", ids(calls, func(c store.ListenerCall) string { return c.ID + ":" + c.AppendedMessageID }), []string{"lc_2:msg_07", "lc_1:"})
-
-		dead, err := st.ListDeadLetters(ctx, "org_acme", "ws_rel")
-		check(t, err)
-		eq(t, "dead letters", len(dead), 0)
-
-		_, err = st.GetWebhook(ctx, "org_nw", "wh_05")
-		wantNotFound(t, "Acme webhook through Northwind", err)
-	})
-}
-
 // A data-integrity fault in the read layer is reported, never smoothed into a
 // plausible-looking value: a human member with no access row
 // keeps the human defaults, and an agent member with no access row gets no
@@ -465,6 +437,7 @@ func TestReadWebhooks(t *testing.T) {
 // supported "created outside Dispatch" state and is materialized on read
 // with the defaults, never reported as retention 0.
 func TestReadReportsMissingRelatedRows(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		// Missing workspace_settings row: readable, materialized with the
 		// defaults. Raw SQL uses literals, not `?` (Postgres reads `?` as an
@@ -502,6 +475,7 @@ func TestReadReportsMissingRelatedRows(t *testing.T) {
 }
 
 func TestReadAudit(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		all, err := st.ListAuditEvents(ctx, "org_acme", store.AuditFilter{})
 		check(t, err)
@@ -572,6 +546,7 @@ func TestReadAudit(t *testing.T) {
 }
 
 func TestReadSettings(t *testing.T) {
+	t.Parallel()
 	seeded(t, func(t *testing.T, ctx context.Context, st *store.Store) {
 		s, err := st.GetOrgSettings(ctx, "org_acme")
 		check(t, err)
@@ -596,8 +571,9 @@ func TestReadSettings(t *testing.T) {
 
 // No read model carries a token hash or a secret.
 func TestReadModelsHoldNoSecrets(t *testing.T) {
-	for _, v := range []any{store.TokenInfo{}, store.Credential{}, store.Agent{}, store.WorkspaceMember{}, store.Webhook{},
-		store.FireHook{}, store.Listener{}, store.Sidecar{}} {
+	t.Parallel()
+	for _, v := range []any{store.TokenInfo{}, store.Credential{}, store.Agent{}, store.WorkspaceMember{},
+		store.Sidecar{}} {
 		typ := reflect.TypeOf(v)
 		for i := 0; i < typ.NumField(); i++ {
 			name := strings.ToLower(typ.Field(i).Name)

@@ -23,6 +23,14 @@ func (s *Server) routesMessages(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+ws+"/messages", s.requireSession(s.handleListMessages))
 	mux.HandleFunc("POST "+ws+"/messages", s.requireSession(s.handlePostMessage))
 	mux.HandleFunc("GET "+ws+"/agents", s.requireSession(s.handleListWorkspaceAgents))
+	if s.cfg.Link != nil {
+		// In control-plane mode agents are enrolled and issued tokens by the
+		// control plane only. The console keeps the read lists, but the
+		// enrol and token routes are simply not registered: they mint
+		// Dispatch agent tokens that open nothing here, and they answer the
+		// same 404 as any unknown path.
+		return
+	}
 	mux.HandleFunc("POST "+ws+"/agents", s.requireSession(s.handleEnrollAgent))
 	mux.HandleFunc("POST "+ws+"/agents/{agent}/token/rotate", s.requireSession(s.handleRotateWorkspaceToken))
 	mux.HandleFunc("POST "+ws+"/agents/{agent}/token/revoke", s.requireSession(s.handleRevokeWorkspaceToken))
@@ -100,6 +108,8 @@ type messageJSON struct {
 	ThreadID  string           `json:"thread_id,omitempty"`
 	CreatedAt time.Time        `json:"created_at"`
 	Seq       uint64           `json:"seq,omitempty"`
+	// To is a targeted message's recipients.
+	To []messaging.Recipient `json:"to,omitempty"`
 }
 
 type agentMemberJSON struct {
@@ -148,7 +158,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	f := store.MessageFilter{Limit: 100}
+	f := store.MessageFilter{Limit: 100, Viewer: store.Recipient{Kind: "user", ID: fromContext(ctx).user.ID}}
 	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil {
 		f.Limit = n
 	}
@@ -186,6 +196,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		out = append(out, messageJSON{
 			ID: m.ID, Author: messaging.Author{Kind: m.Author.Kind, ID: m.Author.ID, Label: label},
 			Body: body, Payload: m.Payload, ThreadID: m.ThreadRootID, CreatedAt: m.CreatedAt, Seq: m.StreamSeq,
+			To: m.Audience.To,
 		})
 	}
 	agents, err := s.agentMembers(ctx, v.orgID, ws.ID)
@@ -199,7 +210,8 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// authorLabels maps "user:<id>", "agent:<id>" and "listener:<id>" to display names.
+// authorLabels maps "user:<id>" and "agent:<id>" to display names. Messages
+// from the removed listener URLs keep the plain label "listener".
 func (s *Server) authorLabels(ctx context.Context, orgID string) (map[string]string, error) {
 	out := map[string]string{}
 	people, err := s.store.ListOrgMembers(ctx, orgID)
@@ -215,13 +227,6 @@ func (s *Server) authorLabels(ctx context.Context, orgID string) (map[string]str
 	}
 	for _, a := range agents {
 		out["agent:"+a.ID] = a.Label
-	}
-	listeners, err := s.store.ListenerNames(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	for id, name := range listeners {
-		out["listener:"+id] = name
 	}
 	return out, nil
 }
@@ -242,15 +247,14 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := fromContext(r.Context()).user
-	m, err := messaging.NewMessage(v.orgID, ws.ID, messaging.Author{Kind: "user", ID: u.ID, Label: u.Name},
-		in.Body, in.Payload, in.ThreadID, s.now())
+	m, err := newSend(v.orgID, ws.ID, messaging.Author{Kind: "user", ID: u.ID, Label: u.Name}, in, s.now())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid", err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), agentPublishTimeout)
 	defer cancel()
-	seq, err := s.publishMessage(ctx, m)
+	seq, err := s.publishMessage(ctx, &m)
 	if status, code, ok := threadRefusal(err); ok {
 		writeError(w, status, code, err.Error())
 		return

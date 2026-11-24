@@ -1,0 +1,5 @@
+# Reviewed exceptions to the general-use gate: path<TAB>class<TAB>sha256 of the stripped line<TAB>reason.
+# One entry allows one line of one file for one class. An entry that matches nothing fails the gate.
+ci/test-release-ci.sh	secret-shape	cc34b1d9ee4f6248aec5b0726ec38f5b443cf31aaf0db1e8eb39fab16206bb71	Test data: a fake minisign secret-key file (its header line and a canary line), fed to the signing script to show the key reaches no argv, file or log. It is no key.
+ci/test-release-ci.sh	secret-shape	0b4c19f12cfb18943384a833668aab210587c4c5e6f17999026c19fece75a918	Test data: a canary publish token, fed to the publishing script to show it reaches no argv, file or log. It is no credential.
+ci/test-release-ci.sh	secret-shape	9ff2e967a857759f50a8cf402a94ef0d850837c63c9976bf2823eee628ecb751	Test data: a registry URL with a canary where credentials would be, which the publisher must refuse without printing it. No real host and no credential.

@@ -52,7 +52,6 @@ There is one section for each route in the mock (`mocks/v1`, on `main`). Each on
 - **Members** (humans · agents): `workspace_memberships` by `member_kind`. The "N blocked" count comes from `workspace_settings_agent_blocklist`.
 - **Messages · 24 h:** `messages` by `(org_id, workspace_id, created_at)`.
 - **Waiting on agents:** unexpired `messages` whose `receipt_counts_acked` is below `receipt_counts_targets` minus `receipt_counts_filtered`. `receipts` gives the exact numbers.
-- **Webhooks:** `webhooks` joined to unexpired messages.
 - **Your role:** your `workspace_memberships.role`. With no row, an org Owner or userAdmin is a default admin, derived from `org_memberships` and never stored.
 - **Online agents:** presence (not SQL).
 - **Gaps:** none.
@@ -90,14 +89,9 @@ There is one section for each route in the mock (`mocks/v1`, on `main`). Each on
   - the recipient's `agent_profiles_agent_blocklist`.
 - **Gaps:** none.
 
-#### Webhooks
+#### Webhooks (removed)
 
-- **Rows:** `webhooks` for the workspace's messages.
-  - A fire hook shows `fire_url`, `fire_trigger`, `fire_auth_user`, `fire_state`, `fire_attempts` (JSON), `fire_next_attempt_at`, `fire_outcome_at` and `fire_dropped`.
-  - A listener shows `listen_url`, `listen_user`, `listen_password_last4`, `listen_state` and `listen_call_count`, with `listener_calls` for its calls.
-  - Dead letters come from `webhook_dead_letters`.
-- **Basic-auth password:** only `fire_auth_password`, a sealed `secretRef`, is stored. The password itself is in `sealed_secrets`.
-- **Gaps:** none.
+Webhooks and listener URLs are gone. Their tables (`webhooks`, `listener_calls`, `webhook_dead_letters`, `workspace_webhooks`, `webhook_deliveries`, `workspace_listeners`, `workspace_listener_calls`, and the sealed basic-auth passwords in `sealed_secrets`) stay in the database, unread and unwritten, so an earlier version still runs on it. A later migration drops them.
 
 #### Context
 

@@ -12,6 +12,7 @@ import (
 // Analytics off (the default): the web config says so and the CSP stays strict,
 // so nothing about a Dispatch with no GA4 measurement id changes.
 func TestAnalyticsOffByDefault(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	c := h.client()
 	res := h.do(c, http.MethodGet, "/api/auth/config", nil, nil)
@@ -27,6 +28,7 @@ func TestAnalyticsOffByDefault(t *testing.T) {
 // Analytics on: the id is served to the web app and only then do the GA4 hosts
 // enter the CSP.
 func TestAnalyticsOnServesIDAndAllowsGAHosts(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	h.cfg.GAMeasurementID = "G-ABC123DEF4"
 	c := h.client()

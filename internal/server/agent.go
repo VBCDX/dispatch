@@ -153,6 +153,21 @@ type sendIn struct {
 	Body     string          `json:"body"`
 	ThreadID string          `json:"thread_id,omitempty"`
 	Payload  json.RawMessage `json:"payload,omitempty"`
+	// To addresses the message to these principals only.
+	To []messaging.Recipient `json:"to,omitempty"`
+}
+
+// newSend builds the message a send asks for: NewMessage's checks, then
+// its to list.
+func newSend(orgID, wsID string, author messaging.Author, in sendIn, now time.Time) (messaging.Message, error) {
+	m, err := messaging.NewMessage(orgID, wsID, author, in.Body, in.Payload, in.ThreadID, now)
+	if err != nil {
+		return messaging.Message{}, err
+	}
+	if err := m.SetTo(in.To); err != nil {
+		return messaging.Message{}, err
+	}
+	return m, nil
 }
 
 // agentSend checks the pair may write, from the cache, and publishes.
@@ -168,14 +183,14 @@ func (s *Server) agentSend(ctx context.Context, k accessKey, in sendIn) (messagi
 	case !a.Write:
 		return messaging.Message{}, 0, refused(a.WriteRule)
 	}
-	m, err := messaging.NewMessage(a.OrgID, a.WorkspaceID,
-		messaging.Author{Kind: "agent", ID: a.AgentID, Label: a.AgentLabel}, in.Body, in.Payload, in.ThreadID, s.now())
+	m, err := newSend(a.OrgID, a.WorkspaceID,
+		messaging.Author{Kind: "agent", ID: a.AgentID, Label: a.AgentLabel}, in, s.now())
 	if err != nil {
 		return messaging.Message{}, 0, &agentRefusal{status: http.StatusBadRequest, code: "invalid", msg: err.Error()}
 	}
 	pctx, cancel := context.WithTimeout(ctx, agentPublishTimeout)
 	defer cancel()
-	seq, err := s.publishMessage(pctx, m)
+	seq, err := s.publishMessage(pctx, &m)
 	if status, code, ok := threadRefusal(err); ok {
 		return messaging.Message{}, 0, &agentRefusal{status: status, code: code, msg: err.Error()}
 	}
@@ -476,7 +491,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	ready := make(chan struct{})
 	var feed *messaging.Feed
 	if a.Read {
-		feed, err = s.hub.Subscribe(ctx, a.MembershipID, a.WorkspaceID, a.AddedAt,
+		feed, err = s.hub.Subscribe(ctx, a.MembershipID, a.WorkspaceID, a.AddedAt, messaging.Recipient{Kind: "agent", ID: a.AgentID},
 			func(seq uint64, data []byte) {
 				<-ready
 				frame := make([]byte, 0, len(data)+40)
@@ -488,6 +503,8 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 				c.send(frame)
 			},
 			func(seq uint64) {
+				// The feed passes only workspace-wide seqs: who read a
+				// targeted message is not the workspace's to see.
 				s.hub.PublishEvent(a.WorkspaceID, messaging.Event{Kind: "ack", AgentID: a.AgentID, Seq: seq})
 			})
 		if err != nil {

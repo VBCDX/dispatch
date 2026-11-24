@@ -11,6 +11,7 @@ import (
 // A database created by the sign-in starter (migration 1 only) keeps its
 // accounts when it is upgraded: local and Zitadel users still sign in.
 func TestUpgradeFromSignInStarterKeepsAccounts(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		ctx := context.Background()
 		old, err := store.OpenAt(ctx, b.URL, 1)

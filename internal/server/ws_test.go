@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,14 +71,76 @@ func (w *wsClient) recv(timeout time.Duration) (wsOut, error) {
 
 func (w *wsClient) expect(op string) wsOut {
 	w.t.Helper()
-	out, err := w.recv(5 * time.Second)
-	if err != nil {
-		w.t.Fatalf("waiting for %q: %v", op, err)
+	return w.expectSkipping(op)
+}
+
+// expectSkipping is expect for a reply that other events may overtake: it
+// skips frames whose op is in skip and fails on any other frame. A watcher's
+// "watching" answer can be preceded by a "presence" event for an agent that
+// connected meanwhile, which says nothing about the watch; any other op is a
+// frame this test did not expect, and is never dropped silently.
+func (w *wsClient) expectSkipping(op string, skip ...string) wsOut {
+	w.t.Helper()
+	for {
+		out, err := w.recv(wsEventWait)
+		if err != nil {
+			w.t.Fatalf("waiting for %q: %v", op, err)
+		}
+		done, err := matchFrame(out, op, skip)
+		if err != nil {
+			w.t.Fatalf("%v (waiting for %q)", err, op)
+		}
+		if done {
+			return out
+		}
 	}
-	if out.Op != op {
-		w.t.Fatalf("got %+v, want op %q", out, op)
+}
+
+// matchFrame says whether f is the frame waited for, and refuses one that is
+// neither that frame nor in the skip list. It is the whole decision behind
+// expectSkipping, so it can be checked without a socket.
+func matchFrame(f wsOut, op string, skip []string) (bool, error) {
+	if f.Op == op {
+		return true, nil
 	}
-	return out
+	if slices.Contains(skip, f.Op) {
+		return false, nil
+	}
+	return false, fmt.Errorf("got %+v, which is neither %q nor a frame this test skips (%v)", f, op, skip)
+}
+
+// The skip decision: only the listed ops are ever passed over, and anything
+// else is a failure rather than a silently dropped frame.
+func TestMatchFrameSkipsOnlyWhatItIsToldTo(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		frame wsOut
+		op    string
+		skip  []string
+		done  bool
+		fails bool
+	}{
+		{"the frame waited for", wsOut{Op: "watching"}, "watching", nil, true, false},
+		{"the frame waited for, with a skip list", wsOut{Op: "watching"}, "watching", []string{"event"}, true, false},
+		{"a listed frame", wsOut{Op: "event"}, "watching", []string{"event"}, false, false},
+		{"another listed frame", wsOut{Op: "presence"}, "watching", []string{"event", "presence"}, false, false},
+		{"an unlisted frame", wsOut{Op: "msg"}, "watching", []string{"event"}, false, true},
+		{"an unlisted frame, no skip list", wsOut{Op: "msg"}, "watching", nil, false, true},
+		{"an error frame is never skipped", wsOut{Op: "error"}, "watching", []string{"event"}, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			done, err := matchFrame(c.frame, c.op, c.skip)
+			if done != c.done {
+				t.Errorf("matchFrame(%+v, %q, %v) done = %v, want %v", c.frame, c.op, c.skip, done, c.done)
+			}
+			if (err != nil) != c.fails {
+				t.Errorf("matchFrame(%+v, %q, %v) error = %v, want error %v", c.frame, c.op, c.skip, err, c.fails)
+			}
+		})
+	}
 }
 
 func (h *harness) signedInClient(email string) *http.Client {
@@ -92,6 +156,7 @@ func (h *harness) signedInClient(email string) *http.Client {
 // Acceptance criterion 5: publish and receive over the WebSocket through
 // the embedded NATS server.
 func TestWebSocketPublishReceive(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthLocal, nil)
 		c := h.signedInClient("alex@example.com")
@@ -120,6 +185,7 @@ func TestWebSocketPublishReceive(t *testing.T) {
 }
 
 func TestWebSocketUsersAreIsolated(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	alice := h.mustDialWS(h.signedInClient("alice@example.com"))
 	mallory := h.mustDialWS(h.signedInClient("mallory@example.com"))
@@ -155,6 +221,7 @@ func TestWebSocketUsersAreIsolated(t *testing.T) {
 }
 
 func TestWebSocketNeedsSession(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	_, res, err := h.dialWS(h.client(), nil)
 	if err == nil || res == nil || res.StatusCode != http.StatusUnauthorized {
@@ -163,6 +230,7 @@ func TestWebSocketNeedsSession(t *testing.T) {
 }
 
 func TestWebSocketRefusesCrossOrigin(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	c := h.signedInClient("alex@example.com")
 	_, res, err := h.dialWS(c, http.Header{"Origin": {"https://evil.example"}})
@@ -175,6 +243,7 @@ func TestWebSocketRefusesCrossOrigin(t *testing.T) {
 }
 
 func TestWebSocketClosesOnSignOut(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	c := h.signedInClient("alex@example.com")
 	other := h.mustDialWS(h.signedInClient("other@example.com"))
@@ -196,6 +265,7 @@ func TestWebSocketClosesOnSignOut(t *testing.T) {
 }
 
 func TestWebSocketRejectsBadFrames(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthLocal, nil)
 	ws := h.mustDialWS(h.signedInClient("alex@example.com"))
 	ctx := context.Background()

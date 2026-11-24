@@ -1,0 +1,6 @@
+# The web console's coverage floor, read by web/vite.config.ts under vitest.
+# One "<metric> <percent>" line each. It only rises; 100 is the target.
+lines 3.9
+branches 1.7
+functions 1.9
+statements 3.7

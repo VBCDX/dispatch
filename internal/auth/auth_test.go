@@ -8,10 +8,7 @@ import (
 )
 
 func TestPasswordHashRoundTrip(t *testing.T) {
-	h, err := HashPassword("correct horse battery")
-	if err != nil {
-		t.Fatal(err)
-	}
+	h := HashPassword("correct horse battery")
 	if !strings.HasPrefix(h, "$argon2id$v=19$m=19456,t=2,p=1$") {
 		t.Fatalf("unexpected hash format %q", h)
 	}
@@ -21,7 +18,7 @@ func TestPasswordHashRoundTrip(t *testing.T) {
 	if ok, err := VerifyPassword(h, "wrong horse battery"); ok || err != nil {
 		t.Fatalf("wrong password: ok=%v err=%v", ok, err)
 	}
-	h2, _ := HashPassword("correct horse battery")
+	h2 := HashPassword("correct horse battery")
 	if h == h2 {
 		t.Fatal("two hashes of one password must differ (random salt)")
 	}
@@ -145,10 +142,7 @@ func TestBackoff(t *testing.T) {
 }
 
 func TestSealer(t *testing.T) {
-	s, err := NewSealer("a-secret-that-is-long-enough-for-the-check")
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := NewSealer("a-secret-that-is-long-enough-for-the-check")
 	sealed := s.Seal("p", []byte("hello"))
 	if got, err := s.Open("p", sealed); err != nil || string(got) != "hello" {
 		t.Fatalf("Open = %q, %v", got, err)
@@ -161,11 +155,11 @@ func TestSealer(t *testing.T) {
 	if _, err := s.Open("p", string(tampered)); err == nil {
 		t.Fatal("tampered value opened")
 	}
-	other, _ := NewSealer("a-different-secret-that-is-long-enough!!")
+	other := NewSealer("a-different-secret-that-is-long-enough!!")
 	if _, err := other.Open("p", sealed); err == nil {
 		t.Fatal("value opened with a different key")
 	}
-	random, _ := NewSealer("")
+	random := NewSealer("")
 	if got, err := random.Open("p", random.Seal("p", []byte("x"))); err != nil || string(got) != "x" {
 		t.Fatalf("random-key sealer round trip = %q, %v", got, err)
 	}

@@ -36,6 +36,7 @@ func (h *harness) oidcFlow(c *http.Client) string {
 
 // Acceptance criterion 2: the full code flow against a fake provider.
 func TestZitadelSignInAndSignOut(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := newHarness(t, b, config.AuthZitadel, nil)
 		c := h.client()
@@ -84,6 +85,7 @@ func TestZitadelSignInAndSignOut(t *testing.T) {
 }
 
 func TestZitadelProfileInIDToken(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	h.idp.IncludeProfileInIDToken = true
 	h.idp.SetUser(oidctest.User{Subject: "s-2", Email: "id@example.com", Name: "From Token"})
@@ -113,6 +115,7 @@ func assertRejected(t *testing.T, h *harness, c *http.Client, res *http.Response
 }
 
 func TestZitadelRejectsBadState(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	c := h.client()
 	cb, _ := url.Parse(h.oidcFlow(c))
@@ -123,6 +126,7 @@ func TestZitadelRejectsBadState(t *testing.T) {
 }
 
 func TestZitadelRejectsBadNonce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	h.idp.IDTokenClaims = func(claims map[string]any) { claims["nonce"] = "replayed-nonce" }
 	c := h.client()
@@ -130,6 +134,7 @@ func TestZitadelRejectsBadNonce(t *testing.T) {
 }
 
 func TestZitadelRejectsMissingNonce(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	h.idp.IDTokenClaims = func(claims map[string]any) { delete(claims, "nonce") }
 	c := h.client()
@@ -137,6 +142,7 @@ func TestZitadelRejectsMissingNonce(t *testing.T) {
 }
 
 func TestZitadelRejectsTokenForAnotherClient(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	h.idp.IDTokenClaims = func(claims map[string]any) { claims["aud"] = "some-other-app" }
 	c := h.client()
@@ -144,6 +150,7 @@ func TestZitadelRejectsTokenForAnotherClient(t *testing.T) {
 }
 
 func TestZitadelRejectsWrongIssuer(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	h.idp.IDTokenClaims = func(claims map[string]any) { claims["iss"] = "https://evil.example" }
 	c := h.client()
@@ -153,6 +160,7 @@ func TestZitadelRejectsWrongIssuer(t *testing.T) {
 // A callback URL used in a browser that never started the sign-in (login
 // CSRF / a leaked code) must fail: there is no flow cookie to match.
 func TestZitadelRejectsCallbackWithoutFlowCookie(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	callback := h.oidcFlow(h.client())
 	victim := h.client()
@@ -160,6 +168,7 @@ func TestZitadelRejectsCallbackWithoutFlowCookie(t *testing.T) {
 }
 
 func TestZitadelCallbackCannotBeReplayed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	c := h.client()
 	callback := h.oidcFlow(c)
@@ -176,6 +185,7 @@ func TestZitadelCallbackCannotBeReplayed(t *testing.T) {
 }
 
 func TestZitadelProviderError(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	c := h.client()
 	cb, _ := url.Parse(h.oidcFlow(c))
@@ -187,6 +197,7 @@ func TestZitadelProviderError(t *testing.T) {
 }
 
 func TestZitadelProviderUnreachable(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, storetest.Backends(t)[0], config.AuthZitadel, nil)
 	h.idp.Close()
 	res := h.do(h.client(), http.MethodGet, "/auth/oidc/login", nil, nil)

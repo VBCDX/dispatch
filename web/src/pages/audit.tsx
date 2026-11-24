@@ -199,7 +199,7 @@ export function AuditPage() {
     <div className="max-w-[1120px]">
       <PageTitle>Audit</PageTitle>
       <div className="mt-1 text-sm2 text-zinc-500">
-        Messages, receipts, webhook calls, access decisions and admin changes.
+        Messages, receipts, access decisions and admin changes.
         {all ? ' You see the whole organization, including workspaces that were deleted.' : ' You see the workspaces you belong to, and organization-wide changes.'}
       </div>
       <div className="mt-4">{org && <AuditLog load={() => manage.orgAudit(org.id)} deps={[org.id]} />}</div>

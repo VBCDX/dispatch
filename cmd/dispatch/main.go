@@ -100,12 +100,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 }
 
 func newLogger(level string) *slog.Logger {
-	var l slog.Level
-	if err := l.UnmarshalText([]byte(level)); err != nil {
-		l = slog.LevelInfo
-	}
+	var l slog.Level // Info, and still Info when level does not parse
+	_ = l.UnmarshalText([]byte(level))
 	return slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }
+
+// listen is net.Listen; a test swaps in a listener whose Accept fails, which
+// is how serve's early return on a failed Serve is reached in-process.
+var listen = net.Listen
 
 func serve(ctx context.Context) error {
 	cfg, err := config.FromEnv()
@@ -142,17 +144,12 @@ func serve(ctx context.Context) error {
 		if cfg.SessionSecret == "" {
 			log.Warn("SESSION_SECRET is not set: a Zitadel sign-in in progress fails if Dispatch restarts or another instance takes the callback")
 		}
-		sealer, err := auth.NewSealer(cfg.SessionSecret)
-		if err != nil {
-			return err
-		}
-		oidc = auth.NewOIDC(cfg.OIDC, cfg.SecureCookies(), sealer)
+		oidc = auth.NewOIDC(cfg.OIDC, cfg.SecureCookies(), auth.NewSealer(cfg.SessionSecret))
 	}
 
 	srv := server.New(cfg, st, b, oidc, web.Dist(), log)
 	go srv.RunMaintenance(ctx, 10*time.Minute)
 	go srv.RunArchiver(ctx)
-	go srv.RunWebhooks(ctx)
 
 	hs := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -160,7 +157,7 @@ func serve(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
-	ln, err := net.Listen("tcp", cfg.ListenAddr)
+	ln, err := listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return err
 	}
@@ -190,7 +187,10 @@ func serve(ctx context.Context) error {
 	return hs.Shutdown(shutdownCtx)
 }
 
-// startLink serves control-plane mode's link listener (E2b): only vbcdx-control's
+// pushInterval is how often control-plane mode offers due push deliveries.
+const pushInterval = 5 * time.Second
+
+// startLink serves control-plane mode's link listener: only vbcdx-control's
 // certificate gets in, and every request's assertion is checked against
 // the control plane's keys, fetched now and on an unknown kid.
 func startLink(ctx context.Context, lc *config.Link, srv *server.Server, errc chan<- error, log *slog.Logger) (*http.Server, error) {
@@ -200,6 +200,7 @@ func startLink(ctx context.Context, lc *config.Link, srv *server.Server, errc ch
 	}
 	keys := id.NewKeysClient(lc.ControlURL)
 	fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	fetchedAt := time.Now().Unix()
 	jwks, err := keys.Fetch(fctx)
 	cancel()
 	if err != nil {
@@ -208,7 +209,7 @@ func startLink(ctx context.Context, lc *config.Link, srv *server.Server, errc ch
 	}
 	ls := &http.Server{
 		Addr:              lc.Addr,
-		Handler:           srv.LinkHandler(vbcdx.NewVerifier("dispatch", jwks), keys.Fetch),
+		Handler:           srv.LinkHandler(vbcdx.NewVerifier("dispatch", jwks, fetchedAt), keys.Fetch),
 		TLSConfig:         id.ServerTLS(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -218,6 +219,9 @@ func startLink(ctx context.Context, lc *config.Link, srv *server.Server, errc ch
 		return nil, err
 	}
 	go func() { errc <- ls.ServeTLS(ln, "", "") }()
+	// Push: offer each pending push delivery to the control
+	// plane, on the same service certificate. Only in control-plane mode.
+	go srv.RunPush(ctx, id.NewPointerClient(lc.ControlURL), pushInterval)
 	log.Info("control-plane mode: link listening", "addr", lc.Addr, "control", lc.ControlURL.String())
 	return ls, nil
 }
@@ -267,10 +271,7 @@ func createLocalUser(ctx context.Context, st bootstrapStore, email, name, passwo
 	if err := auth.ValidatePassword(password); err != nil {
 		return store.User{}, err
 	}
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		return store.User{}, err
-	}
+	hash := auth.HashPassword(password)
 	if name == "" {
 		name, _, _ = strings.Cut(email, "@")
 	}

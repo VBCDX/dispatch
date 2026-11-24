@@ -33,6 +33,11 @@ type harness struct {
 	idp *oidctest.Provider
 }
 
+// busStartWait bounds one harness start: long enough that a loaded runner
+// cannot trip it, short enough that a start which really hangs fails as the
+// one test that called it.
+const busStartWait = 2 * time.Minute
+
 func newHarness(t testing.TB, b storetest.Backend, mode config.AuthMode, web fs.FS) *harness {
 	t.Helper()
 	ts := httptest.NewUnstartedServer(nil)
@@ -42,7 +47,14 @@ func newHarness(t testing.TB, b storetest.Backend, mode config.AuthMode, web fs.
 
 	cfg := &config.Config{PublicURL: pub, AuthMode: mode, SessionTTL: time.Hour}
 	st := storetest.Open(t, b)
-	bs, err := bus.Start(context.Background(), bus.Options{StoreDir: t.TempDir()})
+	// The embedded server's JetStream stream creates take the client's own
+	// five-second default when the context has no deadline, and a loaded
+	// runner exceeds it: "bus: create stream: context deadline exceeded".
+	// With a deadline of its own the start waits as long as this test may,
+	// and one that really hangs fails here, naming this test.
+	startCtx, cancel := context.WithTimeout(t.Context(), busStartWait)
+	defer cancel()
+	bs, err := bus.Start(startCtx, bus.Options{StoreDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +70,7 @@ func newHarness(t testing.TB, b storetest.Backend, mode config.AuthMode, web fs.
 			PostLogoutRedirectURL: ts.URL + "/",
 			Scopes:                []string{"openid", "profile", "email"},
 		}
-		sealer, err := auth.NewSealer("")
-		if err != nil {
-			t.Fatal(err)
-		}
-		oidc = auth.NewOIDC(cfg.OIDC, false, sealer)
+		oidc = auth.NewOIDC(cfg.OIDC, false, auth.NewSealer(""))
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h.srv = New(cfg, st, bs, oidc, web, log)
@@ -74,19 +82,19 @@ func newHarness(t testing.TB, b storetest.Backend, mode config.AuthMode, web fs.
 // redirects, so tests can inspect each hop.
 func (h *harness) client() *http.Client {
 	jar, _ := cookiejar.New(nil)
+	// No client timeout: a request's deadline is its test's, through the
+	// request context (do), so a slow disk under a loaded runner makes a test
+	// slower, not failed. A request that hangs still fails, at the package
+	// timeout, which also dumps every goroutine.
 	return &http.Client{
 		Jar:           jar,
-		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
 func (h *harness) createUser(email, password string) store.User {
 	h.t.Helper()
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		h.t.Fatal(err)
-	}
+	hash := auth.HashPassword(password)
 	u, err := h.st.CreateLocalUser(context.Background(), email, "Test User", hash)
 	if err != nil {
 		h.t.Fatal(err)
@@ -105,7 +113,7 @@ func (h *harness) do(c *http.Client, method, path string, body any, header http.
 	if len(path) > 0 && path[0] == '/' {
 		target = h.ts.URL + path
 	}
-	req, err := http.NewRequest(method, target, rd)
+	req, err := http.NewRequestWithContext(h.t.Context(), method, target, rd)
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/VBCDX/dispatch/internal/messaging"
@@ -22,7 +23,7 @@ import (
 // route the request (the caller may have used a slug); they are never
 // trusted.
 //
-// Every reply is the suite's §6 envelope, because vbcdx-control passes it
+// Every reply is the suite's op envelope, because vbcdx-control passes it
 // to the CLI unchanged: {ok, op, changed, data, warnings}, or
 // {ok: false, op, error: {code, exit, message, rule, request_id}}. A GET's
 // fields come from a JSON body when there is one (the CLI sends them so,
@@ -38,11 +39,15 @@ const (
 
 // The link's op ids, as vbcdx-ops names them.
 const (
-	opSend = "dispatch.messages.send"
-	opList = "dispatch.messages.list"
+	opSend       = "dispatch.messages.send"
+	opList       = "dispatch.messages.list"
+	opDeliveries = "dispatch.deliveries.list"
+	opAck        = "dispatch.deliveries.ack"
+	opDelivGet   = "dispatch.delivery.get"
+	opDelivSet   = "dispatch.delivery.set"
 )
 
-// linkErr is one §6 error: the code, its exit status and HTTP status.
+// linkErr is one envelope error: the code, its exit status and HTTP status.
 type linkErr struct {
 	status int
 	code   string
@@ -69,7 +74,7 @@ func writeEnvelope(w http.ResponseWriter, r *http.Request, status int, op string
 	writeJSON(w, status, map[string]any{"ok": true, "op": op, "changed": changed, "data": data, "warnings": []string{}})
 }
 
-// writeLinkErr writes a §6 error, with the request id vbcdx-control gave.
+// writeLinkErr writes an envelope error, with the request id vbcdx-control gave.
 func writeLinkErr(w http.ResponseWriter, r *http.Request, op string, e linkErr) {
 	var rule, rid any
 	if e.rule != "" {
@@ -94,6 +99,10 @@ func (s *Server) LinkHandler(v *vbcdx.Verifier, refresh vbcdx.RefreshFunc) http.
 	ws := LinkPrefix + "/orgs/{org}/workspaces/{ws}"
 	mux.HandleFunc("POST "+ws+"/messages", l.send)
 	mux.HandleFunc("GET "+ws+"/messages", l.list)
+	mux.HandleFunc("GET "+ws+"/deliveries", l.deliveries)
+	mux.HandleFunc("POST "+ws+"/deliveries/{delivery}/ack", l.ack)
+	mux.HandleFunc("GET "+LinkPrefix+"/orgs/{org}/delivery", l.getDelivery)
+	mux.HandleFunc("PUT "+LinkPrefix+"/orgs/{org}/delivery", l.setDelivery)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeLinkErr(w, r, "unknown", linkErr{http.StatusNotFound, "not_found", 8, "", "no such route on the Dispatch link"})
 	})
@@ -115,7 +124,9 @@ type linkCaller struct {
 
 // auth verifies the assertion and the scope. It writes the refusal and
 // returns false when they fail.
-func (l *link) auth(w http.ResponseWriter, r *http.Request, op string) (linkCaller, bool) {
+// verify checks the assertion and the caller's kind, the part every link
+// route shares. It writes the refusal and returns false when they fail.
+func (l *link) verify(w http.ResponseWriter, r *http.Request, op string) (vbcdx.Claims, bool) {
 	c, err := l.v.Verify(r.Context(), r.Header.Get(hdrAssertion), l.s.now().Unix(), l.refresh)
 	if err != nil {
 		reason := "invalid"
@@ -129,17 +140,44 @@ func (l *link) auth(w http.ResponseWriter, r *http.Request, op string) (linkCall
 			// couldn't be fetched (r2 NIT 2).
 			writeLinkErr(w, r, op, linkErr{http.StatusServiceUnavailable, "unavailable", 9, "",
 				"the control plane's signing keys can't be fetched; try again"})
-			return linkCaller{}, false
+			return vbcdx.Claims{}, false
 		}
 		writeLinkErr(w, r, op, linkErr{http.StatusUnauthorized, "unauthenticated", 3, "assertion",
 			"the request carries no valid Vbcdx-Assertion (" + reason + ")"})
+		return vbcdx.Claims{}, false
+	}
+	if c.Kind != "user" {
+		// Agent identities arrive with the control plane's agent identities.
+		writeLinkErr(w, r, op, linkForbidden("kind"))
+		return vbcdx.Claims{}, false
+	}
+	return c, true
+}
+
+// authOrg is auth for an org-scoped route: the assertion, and the caller a
+// member of the org it names. No workspace is involved.
+func (l *link) authOrg(w http.ResponseWriter, r *http.Request, op string) (linkCaller, bool) {
+	c, ok := l.verify(w, r, op)
+	if !ok {
 		return linkCaller{}, false
 	}
 	switch {
-	case c.Kind != "user":
-		// Agent identities arrive with core's agent tokens.
-		writeLinkErr(w, r, op, linkForbidden("kind"))
+	case c.Org == nil || !messaging.ValidID(c.Org.ID):
+		writeLinkErr(w, r, op, linkForbidden("scope"))
 		return linkCaller{}, false
+	case c.Org.Role == nil:
+		writeLinkErr(w, r, op, linkForbidden("membership"))
+		return linkCaller{}, false
+	}
+	return linkCaller{claims: c, orgID: c.Org.ID}, true
+}
+
+func (l *link) auth(w http.ResponseWriter, r *http.Request, op string) (linkCaller, bool) {
+	c, ok := l.verify(w, r, op)
+	if !ok {
+		return linkCaller{}, false
+	}
+	switch {
 	case c.Org == nil || c.Ws == nil:
 		writeLinkErr(w, r, op, linkForbidden("scope"))
 		return linkCaller{}, false
@@ -151,7 +189,7 @@ func (l *link) auth(w http.ResponseWriter, r *http.Request, op string) (linkCall
 		writeLinkErr(w, r, op, linkForbidden("scope"))
 		return linkCaller{}, false
 	}
-	err = l.s.store.EnsureLinkedWorkspace(r.Context(), c.Org.ID, c.Ws.ID, l.s.now())
+	err := l.s.store.EnsureLinkedWorkspace(r.Context(), c.Org.ID, c.Ws.ID, l.s.now())
 	switch {
 	case errors.Is(err, store.ErrNotLinked):
 		writeLinkErr(w, r, op, linkForbidden("linked"))
@@ -177,17 +215,17 @@ func (l *link) send(w http.ResponseWriter, r *http.Request) {
 	}
 	// Claims carry no display name yet: the label is the user id.
 	author := messaging.Author{Kind: "user", ID: c.claims.Sub, Label: c.claims.Sub}
-	m, err := messaging.NewMessage(c.orgID, c.wsID, author, in.Body, in.Payload, in.ThreadID, l.s.now())
+	m, err := newSend(c.orgID, c.wsID, author, in, l.s.now())
 	if err != nil {
 		writeLinkErr(w, r, opSend, linkUsage(err.Error()))
 		return
 	}
-	seq, err := l.s.publishMessage(r.Context(), m)
+	seq, err := l.s.publishMessage(r.Context(), &m)
 	switch {
 	case errors.Is(err, messaging.ErrThreadNotFound):
 		writeLinkErr(w, r, opSend, linkErr{http.StatusNotFound, "not_found", 8, "", err.Error()})
 		return
-	case errors.Is(err, messaging.ErrThreadNotRoot):
+	case errors.Is(err, messaging.ErrThreadNotRoot), errors.Is(err, messaging.ErrReplyTo):
 		writeLinkErr(w, r, opSend, linkUsage(err.Error()))
 		return
 	}
@@ -211,7 +249,13 @@ func (l *link) send(w http.ResponseWriter, r *http.Request) {
 type listIn struct {
 	After *uint64 `json:"after"`
 	Limit *int    `json:"limit"`
+	// ToMe keeps only the messages addressed to the caller.
+	ToMe bool `json:"to_me"`
+	// ID asks for that one message, if the caller may read it.
+	ID string `json:"id"`
 }
+
+const listBodyShape = "the body must be {after?, limit?, to_me?, id?}: after a stream sequence (a whole number), limit 1 to "
 
 // listArgs reads listIn: the body when it has one, else the query.
 func listArgs(r *http.Request) (listIn, error) {
@@ -225,7 +269,7 @@ func listArgs(r *http.Request) (listIn, error) {
 		d.DisallowUnknownFields()
 		// One JSON object and nothing after it (r2 NIT 4).
 		if err := d.Decode(&in); err != nil || d.Decode(&struct{}{}) != io.EOF {
-			return listIn{}, errors.New("the body must be {after?, limit?}: after a stream sequence (a whole number), limit 1 to " + strconv.Itoa(messaging.MaxHistory))
+			return listIn{}, errors.New(listBodyShape + strconv.Itoa(messaging.MaxHistory))
 		}
 		return in, checkAfter(in)
 	}
@@ -244,6 +288,14 @@ func listArgs(r *http.Request) (listIn, error) {
 		}
 		in.Limit = &n
 	}
+	switch v := q.Get("to"); v {
+	case "":
+	case "me":
+		in.ToMe = true
+	default:
+		return listIn{}, errors.New("to must be me")
+	}
+	in.ID = q.Get("id")
 	return in, checkAfter(in)
 }
 
@@ -256,8 +308,11 @@ func checkAfter(in listIn) error {
 	return nil
 }
 
-// GET …/messages (body or query: after, limit): the workspace's messages
-// after the cursor, oldest first, and the cursor for the next call.
+// GET …/messages (body or query: after, limit, to=me, id): the workspace's
+// messages the caller may read after the cursor, oldest first, and the
+// cursor for the next call. to=me keeps those addressed to the caller; id
+// asks for one message, and one the caller may not read is the same 404
+// as one that doesn't exist.
 func (l *link) list(w http.ResponseWriter, r *http.Request) {
 	c, ok := l.auth(w, r, opList)
 	if !ok {
@@ -266,6 +321,10 @@ func (l *link) list(w http.ResponseWriter, r *http.Request) {
 	in, err := listArgs(r)
 	if err != nil {
 		writeLinkErr(w, r, opList, linkUsage(err.Error()))
+		return
+	}
+	if in.ID != "" {
+		l.getOne(w, r, c, in.ID)
 		return
 	}
 	var after uint64
@@ -297,7 +356,35 @@ func (l *link) list(w http.ResponseWriter, r *http.Request) {
 		if g.Message.OrgID != c.orgID {
 			continue // never another org's, even under a shared workspace id
 		}
+		if !g.Message.VisibleTo(c.claims.Kind, c.claims.Sub) || (in.ToMe && !addressedTo(g.Message, c.claims.Kind, c.claims.Sub)) {
+			continue
+		}
 		items = append(items, item{Seq: g.Seq, Message: g.Message})
 	}
 	writeEnvelope(w, r, http.StatusOK, opList, false, map[string]any{"items": items, "next": next})
+}
+
+// addressedTo reports whether m's to list names kind/id.
+func addressedTo(m messaging.Message, kind, id string) bool {
+	return slices.Contains(m.To, messaging.Recipient{Kind: kind, ID: id})
+}
+
+// errNoMessage is the one answer for a message that isn't there and one
+// the caller may not read, so the reply never tells them apart.
+var errNoMessage = linkErr{http.StatusNotFound, "not_found", 8, "", "no such message"}
+
+// getOne answers list?id=: that message as a one-item page, or
+// errNoMessage. It reads the stream (the message's own subject).
+func (l *link) getOne(w http.ResponseWriter, r *http.Request, c linkCaller, id string) {
+	m, found, err := l.s.hub.Lookup(r.Context(), c.orgID, c.wsID, id)
+	if err != nil {
+		l.s.log.Error("link: lookup failed", "err", err)
+		writeLinkErr(w, r, opList, linkUnavailable)
+		return
+	}
+	if !found || !m.VisibleTo(c.claims.Kind, c.claims.Sub) {
+		writeLinkErr(w, r, opList, errNoMessage)
+		return
+	}
+	writeEnvelope(w, r, http.StatusOK, opList, false, map[string]any{"items": []map[string]any{{"message": m}}})
 }

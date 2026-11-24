@@ -54,7 +54,8 @@ type Bootstrap struct {
 	Password string
 }
 
-// Link is the control-plane mode's link to the VBCDX control plane: vbcdx-control forwards ops to Addr over mTLS, and
+// Link is the control-plane mode's link to the VBCDX control plane:
+// vbcdx-control forwards ops to Addr over mTLS, and
 // Dispatch fetches the control plane's signing keys from ControlURL. Its
 // certificate comes from `vbcdx-control services add dispatch`: CertFile
 // holds the leaf then the control CA, KeyFile the key made here.
@@ -90,10 +91,6 @@ type Config struct {
 	// stream. Empty disables analytics: the web app loads no tag and
 	// the CSP stays strict. Public (it is baked into the page).
 	GAMeasurementID string
-	// WebhookAllowPrivate lets webhook deliveries reach private, loopback
-	// and link-local addresses. Off by default, so a webhook can't be used
-	// to reach hosts inside the network Dispatch runs in.
-	WebhookAllowPrivate bool
 	// Link is set in control-plane mode (VBCDX_LINK_ADDR): requests arrive from
 	// vbcdx-control with an assertion, and Dispatch's own agent tokens are
 	// off.
@@ -231,14 +228,6 @@ func load(getenv func(string) string) (*Config, error) {
 		c.SeedDemoData = true
 	default:
 		errs = append(errs, errors.New("SEED_DEMO_DATA must be true or false"))
-	}
-
-	switch v := strings.ToLower(getenv("WEBHOOK_ALLOW_PRIVATE")); v {
-	case "", "false", "0":
-	case "true", "1":
-		c.WebhookAllowPrivate = true
-	default:
-		errs = append(errs, errors.New("WEBHOOK_ALLOW_PRIVATE must be true or false"))
 	}
 
 	apps, err := parseSuiteApps(getenv("SUITE_APPS"))

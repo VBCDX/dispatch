@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"runtime"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/VBCDX/dispatch/internal/config"
 	"github.com/VBCDX/dispatch/internal/messaging"
 	"github.com/VBCDX/dispatch/internal/store"
-	"github.com/VBCDX/dispatch/internal/webhooks"
 )
 
 // Failed sign-ins. One client address is refused for failWindow after
@@ -65,12 +63,6 @@ type Server struct {
 	browsers   *browserRegistry // signed-in browser sockets
 	agentFails *auth.Limiter    // failed agent token checks, by client address
 	nodeID     string           // tells this node's access changes from other nodes'
-
-	// Webhooks and listeners. hooks is nil, and hooksErr says why, when
-	// the secret key could not be set up.
-	hooks         *webhooks.Service
-	hooksErr      string
-	listenerCalls *auth.Limiter // calls per listener
 }
 
 // New wires a Server. web is the built web app (may be empty); oidc is nil
@@ -91,17 +83,6 @@ func New(cfg *config.Config, st *store.Store, b *bus.Bus, oidc *auth.OIDC, web f
 		nodeID:         store.NewID("node"),
 	}
 	s.access = agentauth.NewMemory(st.LookupAgentAccess, func() time.Time { return s.now() })
-	s.listenerCalls = auth.NewLimiter(listenerCallLimit, listenerCallWindow)
-	keyFile := ""
-	if cfg.DataDir != "" {
-		keyFile = filepath.Join(cfg.DataDir, "webhook.key")
-	}
-	if box, err := webhooks.NewBox(cfg.SessionSecret, keyFile); err != nil {
-		s.hooksErr = err.Error()
-		log.Error("webhooks disabled: secret key unavailable", "err", err)
-	} else {
-		s.hooks = webhooks.New(b, st, box, log, webhooks.Options{AllowPrivate: cfg.WebhookAllowPrivate})
-	}
 	if err := s.subscribeAccessChanges(); err != nil {
 		// Without it, revocations still apply within agentauth's refresh
 		// interval and the per-connection re-check.
@@ -140,7 +121,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/ws", s.requireSession(s.handleWebSocket))
 	s.routesV1(mux)
 	s.routesMessages(mux)
-	s.routesWebhooks(mux)
+	// Webhooks and their listener URLs were removed: the server makes no
+	// outbound calls but the control-plane link's, and takes no third-party
+	// calls. A caller still configured with a listener URL gets a 404.
+	mux.HandleFunc("/hooks/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
+	})
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})
@@ -173,9 +159,6 @@ func (s *Server) Handler() http.Handler {
 	// Zitadel calls this server to server. It uses no cookie, so a browser
 	// cannot be tricked into anything here; the signed token is the check.
 	cop.AddInsecureBypassPattern("POST /auth/oidc/backchannel-logout")
-	// Outside systems call listeners server to server, with no cookie; the
-	// signature is the check.
-	cop.AddInsecureBypassPattern("POST /hooks/v1/{listener}")
 	return s.securityHeaders(cop.Handler(mux))
 }
 
@@ -198,12 +181,6 @@ func (s *Server) RunMaintenance(ctx context.Context, every time.Duration) {
 			s.addressLimiter.Sweep()
 			s.accountBackoff.Sweep()
 			s.agentFails.Sweep()
-			s.listenerCalls.Sweep()
-			if n, err := s.store.DeleteExpiredWebhookRecords(ctx, s.now()); err != nil {
-				s.log.Warn("expired webhook record cleanup failed", "err", err)
-			} else if n > 0 {
-				s.log.Info("expired webhook records removed", "count", n)
-			}
 		}
 	}
 }

@@ -92,7 +92,6 @@ export type Workspace = {
   agents: number
   messages_24h: number
   waiting: number
-  webhooks: number
   /** The user's own membership role; null when they see it as an org Owner or userAdmin. */
   my_role: 'member' | 'workspace_admin' | null
   can_admin: boolean
@@ -313,68 +312,3 @@ export const messaging = {
   revokeAgent: (org: string, csrf: string, agent: string) => post<{ revoked: boolean }>(`/api/v1/orgs/${seg(org)}/agents/${seg(agent)}/revoke`, csrf),
 }
 
-// Webhooks: outgoing webhooks and incoming listeners (docs/webhooks.md).
-
-export type WebhookFilter = { author_kinds: ('agent' | 'user' | 'listener')[]; author_ids: string[]; threads: 'all' | 'roots' | 'replies'; contains: string }
-export type Webhook = {
-  id: string
-  name: string
-  url: string
-  filter: WebhookFilter
-  paused: boolean
-  secret_last4: string
-  secret_rotated_at: string
-  created_at: string
-  created_by: string
-}
-export type WebhookAttempt = { at: string; status: number; ms: number; note?: string }
-export type WebhookDelivery = {
-  id: string
-  webhook_id: string
-  message_id: string
-  seq: number
-  state: 'retrying' | 'delivered' | 'dead' | 'dropped'
-  attempt_count: number
-  attempts: WebhookAttempt[]
-  next_attempt_at: string | null
-  updated_at: string
-}
-export type DeadLetter = { id: string; webhook_id: string; delivery_id: string; message_id: string; url: string; attempts: WebhookAttempt[]; dead_at: string }
-export type Listener = {
-  id: string
-  name: string
-  url: string
-  paused: boolean
-  secret_last4: string
-  secret_rotated_at: string
-  call_count: number
-  last_call_at: string | null
-  created_at: string
-  created_by: string
-}
-export type ListenerCall = { id: string; listener_id: string; at: string; status: number; from_ip?: string; bytes: number; message_id?: string; summary?: string }
-export type WebhooksTab = {
-  webhooks: Webhook[]
-  listeners: Listener[]
-  deliveries: WebhookDelivery[]
-  dead_letters: DeadLetter[]
-  listener_calls: ListenerCall[]
-  can_admin: boolean
-  allow_private: boolean
-  available: boolean
-}
-export type WebhookInput = { name?: string; url?: string; filter?: Partial<WebhookFilter>; paused?: boolean }
-
-export const hooks = {
-  tab: (org: string, ws: string) => call<WebhooksTab>(`${wsPath(org, ws)}/webhooks`),
-  create: (csrf: string, org: string, ws: string, w: WebhookInput) => call<{ webhook: Webhook; secret: string }>(`${wsPath(org, ws)}/webhooks`, json(csrf, 'POST', w)),
-  update: (csrf: string, org: string, ws: string, id: string, w: WebhookInput) => call<{ webhook: Webhook }>(`${wsPath(org, ws)}/webhooks/${seg(id)}`, json(csrf, 'PATCH', w)),
-  rotate: (csrf: string, org: string, ws: string, id: string) => call<{ webhook: Webhook; secret: string }>(`${wsPath(org, ws)}/webhooks/${seg(id)}/secret/rotate`, json(csrf, 'POST', {})),
-  remove: (csrf: string, org: string, ws: string, id: string) => call<void>(`${wsPath(org, ws)}/webhooks/${seg(id)}`, json(csrf, 'DELETE')),
-  redeliver: (csrf: string, org: string, ws: string, id: string) => call<{ delivery_id: string }>(`${wsPath(org, ws)}/webhook-dead-letters/${seg(id)}/redeliver`, json(csrf, 'POST', {})),
-  createListener: (csrf: string, org: string, ws: string, name: string) => call<{ listener: Listener; secret: string }>(`${wsPath(org, ws)}/listeners`, json(csrf, 'POST', { name })),
-  updateListener: (csrf: string, org: string, ws: string, id: string, p: { name?: string; paused?: boolean }) =>
-    call<{ listener: Listener }>(`${wsPath(org, ws)}/listeners/${seg(id)}`, json(csrf, 'PATCH', p)),
-  rotateListener: (csrf: string, org: string, ws: string, id: string) => call<{ listener: Listener; secret: string }>(`${wsPath(org, ws)}/listeners/${seg(id)}/secret/rotate`, json(csrf, 'POST', {})),
-  removeListener: (csrf: string, org: string, ws: string, id: string) => call<void>(`${wsPath(org, ws)}/listeners/${seg(id)}`, json(csrf, 'DELETE')),
-}

@@ -16,3 +16,5 @@ node_modules/
 # The release job's build outputs (.forgejo/workflows/ci.yml, release).
 /bin/
 /npm/
+cover.out
+cover-binary.out

@@ -31,6 +31,9 @@ type binaryHarness struct {
 	dataDir string
 	addr    string
 	accepts atomic.Int64
+	// coverDir is DISPATCH_TEST_BINARY_COVERDIR: when set, the binary is
+	// built with -cover and writes its coverage data there, for CI's gate.
+	coverDir string
 }
 
 func newBinaryHarness(t *testing.T) *binaryHarness {
@@ -39,8 +42,13 @@ func newBinaryHarness(t *testing.T) *binaryHarness {
 	if err != nil {
 		t.Fatalf("this test builds the real binary and needs the go tool: %v", err)
 	}
-	h := &binaryHarness{t: t, bin: filepath.Join(t.TempDir(), "dispatch")}
-	build := exec.Command(goTool, "build", "-o", h.bin, ".")
+	h := &binaryHarness{t: t, bin: filepath.Join(t.TempDir(), "dispatch"), coverDir: os.Getenv("DISPATCH_TEST_BINARY_COVERDIR")}
+	buildArgs := []string{"build", "-o", h.bin}
+	if h.coverDir != "" {
+		// CI's coverage gate counts what the real binary runs too.
+		buildArgs = append(buildArgs, "-cover", "-coverpkg=github.com/VBCDX/dispatch/...")
+	}
+	build := exec.Command(goTool, append(buildArgs, ".")...)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -71,11 +79,30 @@ func (h *binaryHarness) freshDataDir() {
 	}
 }
 
-// run executes the binary with args, killed after 10 s: a command that
+// The budgets a command run gets before it is killed. runBudget is the guard
+// that catches a command which should only print help and has started
+// something: it is short on purpose, and every row that asserts only a usage
+// error keeps it, whether or not the password it is given would be hashed.
+// writeBudget is for a row that hashes a password or writes the database:
+// argon2 in a -cover binary takes seconds on a loaded runner, and that row's
+// subject is the write it makes, never how fast the disk is.
+const (
+	runBudget   = 10 * time.Second
+	writeBudget = 60 * time.Second
+)
+
+// run executes the binary with args, killed after runBudget: a command that
 // should only print help and is still running has started something.
 func (h *binaryHarness) run(args ...string) binaryRun {
 	h.t.Helper()
 	return h.runIn("", args...)
+}
+
+// runWriting is run for a row that writes the database or hashes a password,
+// with writeBudget instead.
+func (h *binaryHarness) runWriting(args ...string) binaryRun {
+	h.t.Helper()
+	return h.runWritingIn("", args...)
 }
 
 // runIn is run with stdin.
@@ -84,16 +111,32 @@ func (h *binaryHarness) runIn(stdin string, args ...string) binaryRun {
 	return h.runEnv(stdin, nil, args...)
 }
 
+// runWritingIn is runWriting with stdin.
+func (h *binaryHarness) runWritingIn(stdin string, args ...string) binaryRun {
+	h.t.Helper()
+	return h.runWith(writeBudget, stdin, nil, args...)
+}
+
 // runEnv is runIn with extra environment variables (KEY=VALUE).
 func (h *binaryHarness) runEnv(stdin string, env []string, args ...string) binaryRun {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return h.runWith(runBudget, stdin, env, args...)
+}
+
+// runWith is every other run, with the budget named: a kill always says which
+// budget it used, so the next failure is diagnosable from the log alone.
+func (h *binaryHarness) runWith(budget time.Duration, stdin string, env []string, args ...string) binaryRun {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, h.bin, args...)
 	cmd.Env = []string{
 		"HOME=" + h.dataDir,
 		"DATA_DIR=" + h.dataDir,
 		"LISTEN_ADDR=" + h.addr,
+	}
+	if h.coverDir != "" {
+		cmd.Env = append(cmd.Env, "GOCOVERDIR="+h.coverDir)
 	}
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Dir = h.dataDir
@@ -102,7 +145,7 @@ func (h *binaryHarness) runEnv(stdin string, env []string, args ...string) binar
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		h.t.Fatalf("dispatch %s was still running after 10 s (it started something)", strings.Join(args, " "))
+		h.t.Fatalf("dispatch %s was still running after %s (it started something, or the budget for this row is too small)", strings.Join(args, " "), budget)
 	}
 	r := binaryRun{stdout: out.String(), stderr: errb.String()}
 	var ee *exec.ExitError
@@ -136,7 +179,8 @@ var oneDashFlag = regexp.MustCompile(`(^|[\s\[,])-[a-z][a-z-]+`)
 // TestEveryCommandHelpRunsNothing runs the built binary for every command
 // the top-level help lists, with every help spelling, and requires that it
 // prints that command's help and does nothing else: rc 0, no stderr, no
-// accept on LISTEN_ADDR, nothing written under DATA_DIR (`serve --help` used to start the server on 0.0.0.0:8080).
+// accept on LISTEN_ADDR, nothing written under DATA_DIR. (`serve --help`
+// used to start the server on 0.0.0.0:8080.)
 func TestEveryCommandHelpRunsNothing(t *testing.T) {
 	h := newBinaryHarness(t)
 
@@ -201,7 +245,7 @@ func TestEveryCommandHelpRunsNothing(t *testing.T) {
 	if got := h.run("healthcheck"); got.rc != 1 || h.accepts.Load() == 0 {
 		t.Fatalf("control: plain healthcheck: rc %d, %d accepts; the harness can't see a dial", got.rc, h.accepts.Load())
 	}
-	if got := h.run("seed"); got.rc != 0 || len(h.dataDirEntries()) == 0 {
+	if got := h.runWriting("seed"); got.rc != 0 || len(h.dataDirEntries()) == 0 {
 		t.Fatalf("control: plain seed: rc %d, stderr %q, DATA_DIR %v; the harness can't see a write", got.rc, got.stderr, h.dataDirEntries())
 	}
 }
@@ -370,13 +414,16 @@ func TestShownName(t *testing.T) {
 }
 
 // TestMalformedValuesAreUsageErrors: a password that can't be used is a
-// usage error (2), refused before the database is opened. The email rows are in TestMainExitCodes.
+// usage error (2), refused before the database is opened: a malformed
+// value is a usage error, so it exits 2. The email rows are in TestMainExitCodes.
 func TestMalformedValuesAreUsageErrors(t *testing.T) {
 	h := newBinaryHarness(t)
 	for _, c := range []struct{ stdin, want string }{
 		{"short\n", "at least"},
 		{strings.Repeat("x", 4096) + "\n", "at most"},
 	} {
+		// The password is refused before it is hashed, so these two stay on the
+		// help rows' short guard: they assert a usage error, not an account.
 		got := h.runIn(c.stdin, "user", "create", "--email", "a@example.com", "--password-stdin")
 		if got.rc != 2 || !strings.Contains(got.stderr, c.want) {
 			t.Errorf("password %d bytes: rc %d, stderr %q; want rc 2 and %q", len(c.stdin)-1, got.rc, got.stderr, c.want)
@@ -388,8 +435,9 @@ func TestMalformedValuesAreUsageErrors(t *testing.T) {
 	if e := h.dataDirEntries(); len(e) != 0 {
 		t.Fatalf("a malformed value opened the database: DATA_DIR has %v", e)
 	}
-	// Control: a good password does open it (rc 0, the account is made).
-	if got := h.runIn("a long enough password 123\n", "user", "create", "--email", "a@example.com", "--password-stdin"); got.rc != 0 || len(h.dataDirEntries()) == 0 {
+	// Control: a good password does open it (rc 0, the account is made). It
+	// hashes with argon2, so it gets writeBudget, not the help rows' guard.
+	if got := h.runWritingIn("a long enough password 123\n", "user", "create", "--email", "a@example.com", "--password-stdin"); got.rc != 0 || len(h.dataDirEntries()) == 0 {
 		t.Fatalf("control: rc %d, stderr %q, DATA_DIR %v", got.rc, got.stderr, h.dataDirEntries())
 	}
 }
@@ -417,6 +465,7 @@ func TestConfigErrorsNeverEchoAValue(t *testing.T) {
 	zitadel := []string{"AUTH_MODE=zitadel", "OIDC_ISSUER=https://issuer.example.com", "OIDC_CLIENT_ID=id", "OIDC_CLIENT_SECRET=s",
 		"PUBLIC_URL=https://dispatch.example.com"}
 	for _, v := range []string{canary, hexCanary} {
+		controlWithUser := "https://user:" + v + "@127.0.0.1:18443"
 		for _, c := range []struct {
 			cmd  string
 			env  []string
@@ -433,7 +482,6 @@ func TestConfigErrorsNeverEchoAValue(t *testing.T) {
 			{"check", []string{"AUTH_MODE=" + v}, "AUTH_MODE"},
 			{"check", []string{"SESSION_TTL=" + v}, "SESSION_TTL"},
 			{"check", []string{"SEED_DEMO_DATA=" + v}, "SEED_DEMO_DATA"},
-			{"check", []string{"WEBHOOK_ALLOW_PRIVATE=" + v}, "WEBHOOK_ALLOW_PRIVATE"},
 			{"check", []string{"GA_MEASUREMENT_ID=" + v}, "GA_MEASUREMENT_ID"},
 			{"check", []string{"SUITE_APPS=" + v}, "SUITE_APPS"},
 			{"check", []string{"SUITE_APPS=Docs=" + v}, "SUITE_APPS"},
@@ -442,7 +490,7 @@ func TestConfigErrorsNeverEchoAValue(t *testing.T) {
 			{"check", []string{"TRUSTED_PROXIES=" + v}, "TRUSTED_PROXIES"},
 			{"check", append(zitadel, "OIDC_REDIRECT_URL=https://dispatch.example.com/"+v), "OIDC_REDIRECT_URL"},
 			{"check", cp("VBCDX_LINK_ADDR", v), "VBCDX_LINK_ADDR"},
-			{"check", cp("VBCDX_CONTROL_URL", "https://user:"+v+"@127.0.0.1:18443"), "VBCDX_CONTROL_URL"},
+			{"check", cp("VBCDX_CONTROL_URL", controlWithUser), "VBCDX_CONTROL_URL"},
 			{"check", cp("VBCDX_CONTROL_URL", v), "VBCDX_CONTROL_URL"},
 			{"check", cp("VBCDX_SERVICE_CERT", "/nonexistent/"+v), "service certificate"},
 			{"check", cp("VBCDX_SERVICE_CERT", "/dev/null", "VBCDX_SERVICE_KEY", "/nonexistent/"+v), "service key"},

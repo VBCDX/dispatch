@@ -17,7 +17,11 @@ fail() { echo "release-ci-publish: $*" >&2; exit 1; }
 [ -n "${NPM_PUBLISH_TOKEN:-}" ] || fail "the NPM_PUBLISH_TOKEN secret is empty"
 [ -s "$npm/@vbcdx/dispatch/checksums.json.minisig" ] || fail "the tree is not signed; nothing is published unsigned"
 server=${GITHUB_SERVER_URL:?GITHUB_SERVER_URL is not set}
-registry="$server/api/packages/VBCDX/npm/"
+# The org registry belongs to the repository's owner (GITHUB_REPOSITORY is owner/name).
+repository=${GITHUB_REPOSITORY:-}
+owner=${repository%%/*}
+[[ -n $owner && $repository == "$owner"/?* ]] || fail "GITHUB_REPOSITORY must be owner/name"
+registry="$server/api/packages/$owner/npm/"
 # The test registry is checked before anything is published, so a bad setting publishes nothing.
 # Its value is never printed: a URL can carry credentials.
 test_registry=${NPM_TEST_REGISTRY:-}

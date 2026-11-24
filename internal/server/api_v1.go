@@ -44,7 +44,6 @@ type workspaceJSON struct {
 	Agents             int       `json:"agents"`
 	Messages24h        int       `json:"messages_24h"`
 	Waiting            int       `json:"waiting"`
-	Webhooks           int       `json:"webhooks"`
 	// MyRole is the caller's own membership role (member or
 	// workspace_admin), or null when they have none and see the workspace
 	// as an org Owner or userAdmin.
@@ -121,7 +120,7 @@ func (s *Server) workspaceJSON(v orgView, ws store.Workspace, st store.Workspace
 		ID: ws.ID, Name: ws.Name, Description: ws.Description,
 		DefaultExpiryHours: ws.DefaultExpiryHours, RetentionDays: ws.RetentionDays,
 		BlockedAgents: len(ws.AgentBlocklist), CreatedAt: ws.CreatedAt,
-		Humans: st.Humans, Agents: st.Agents, Messages24h: st.Messages24h, Waiting: st.Waiting, Webhooks: st.Webhooks,
+		Humans: st.Humans, Agents: st.Agents, Messages24h: st.Messages24h, Waiting: st.Waiting,
 		CanAdmin: v.orgAdmin,
 	}
 	if role, ok := v.roles[ws.ID]; ok {

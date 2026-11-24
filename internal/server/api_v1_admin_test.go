@@ -70,6 +70,7 @@ func objects(es []auditJSON) []string {
 // The issue's acceptance path: an Owner creates a workspace, adds a member,
 // changes their role and removes them, and sees each action in Audit.
 func TestAdminWorkspaceLifecycle(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.as("u_dana")
@@ -156,6 +157,7 @@ func TestAdminWorkspaceLifecycle(t *testing.T) {
 // A plain member can't do any admin action. Where they can see the
 // resource it is 403; where they can't it is 404.
 func TestAdminPlainMemberRefused(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		mia := h.as("u_mia") // a user in Acme, a member (not admin) of Release train only
@@ -211,6 +213,7 @@ func TestAdminPlainMemberRefused(t *testing.T) {
 
 // Writes are checked against the caller's org and need the CSRF token.
 func TestAdminScopeAndCSRF(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		leo, dana := h.as("u_leo"), h.as("u_dana")
@@ -247,6 +250,7 @@ func TestAdminScopeAndCSRF(t *testing.T) {
 }
 
 func TestAdminAgentMembersAndAccess(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana := h.as("u_dana")
@@ -350,6 +354,7 @@ func findPerson(ps []personJSON, id string) *personJSON {
 }
 
 func TestAdminPeople(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		dana, ravi := h.as("u_dana"), h.as("u_ravi")
@@ -452,6 +457,7 @@ func TestAdminPeople(t *testing.T) {
 // A member who isn't an org admin sees their workspaces' audit rows and the
 // rows with no workspace, never another workspace's.
 func TestAdminAuditVisibility(t *testing.T) {
+	t.Parallel()
 	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
 		h := seededHarness(t, b)
 		h.write(h.as("u_dana"), http.MethodPatch, "/api/v1/orgs/org_acme/workspaces/ws_inc", map[string]any{"retention_days": 400}, http.StatusOK)

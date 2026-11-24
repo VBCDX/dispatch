@@ -188,6 +188,8 @@ type MessageBody struct {
 type Audience struct {
 	Mode     string   // all, only or except
 	AgentIDs []string // for only and except
+	// To is a targeted message's recipients (Message.Targeted).
+	To []Recipient
 }
 
 // ReceiptCounts is the per-state receipt snapshot kept on a message.
@@ -207,6 +209,8 @@ type Message struct {
 	PayloadBlobID string
 	Tags          []string
 	Audience      Audience
+	// Targeted: only the author and Audience.To may read it.
+	Targeted      bool
 	ParentID      string
 	ThreadRootID  string
 	CreatedAt     time.Time
@@ -298,97 +302,6 @@ type ContextNoteVersion struct {
 	Tags    []string
 	At      time.Time
 	By      Actor
-}
-
-// WebhookAttempt is one delivery attempt of a fire hook.
-type WebhookAttempt struct {
-	ID     string `json:"id"`
-	At     int64  `json:"at"` // Unix ms
-	Status int    `json:"status"`
-	MS     int    `json:"ms"`
-	Trk    string `json:"trk"`
-	Note   string `json:"note,omitempty"`
-	Manual bool   `json:"manual,omitempty"`
-}
-
-// WebhookDropped is a target that could no longer meet a fire trigger.
-type WebhookDropped struct {
-	AgentID string `json:"agentId"`
-	Cause   string `json:"cause"`
-	Reason  string `json:"reason"`
-	At      int64  `json:"at"` // Unix ms
-}
-
-// Webhook is a message's fire hook or listener.
-type Webhook struct {
-	ID          string
-	OrgID       string
-	WorkspaceID string
-	MessageID   string
-	Mode        string // fire or listen
-	Fire        *FireHook
-	Listen      *Listener
-	CreatedAt   time.Time
-	CreatedBy   Actor
-	UpdatedAt   time.Time
-	ExpiresAt   *time.Time
-}
-
-// FireHook is an outbound webhook. The basic-auth password is never read:
-// HasPassword says whether one is set.
-type FireHook struct {
-	URL           string
-	Trigger       string // send, all-read or all-ack
-	AuthUser      string
-	HasPassword   bool
-	DeliveryMode  string // push or sidecar_pull
-	SidecarID     string
-	State         string // waiting, retrying, delivered, gave_up, no_targets, expired or target_lost
-	FiredAt       *time.Time
-	NextAttemptAt *time.Time
-	AttemptCount  int
-	Attempts      []WebhookAttempt
-	OutcomeAt     *time.Time
-	Dropped       []WebhookDropped
-}
-
-// Listener is an inbound webhook URL.
-type Listener struct {
-	ListenerID string
-	URL        string
-	User       string
-	Password   TokenInfo
-	State      string // open or closed
-	CallCount  int
-	LastCallAt *time.Time
-}
-
-// ListenerCall is one call to a listener URL.
-type ListenerCall struct {
-	ID                string
-	WebhookID         string
-	ListenerID        string
-	MessageID         string
-	At                time.Time
-	Status            int
-	FromIP            string
-	Bytes             int64
-	AppendedMessageID string
-	Trk               string
-	Summary           string
-}
-
-// DeadLetter is a fire hook that gave up.
-type DeadLetter struct {
-	ID          string
-	WorkspaceID string
-	WebhookID   string
-	MessageID   string
-	URL         string
-	Trigger     string
-	Attempts    []WebhookAttempt
-	Reason      string // gave_up or sidecar_unavailable
-	DeadAt      time.Time
 }
 
 // Sidecar is a local process bound to one agent.

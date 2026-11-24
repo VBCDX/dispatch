@@ -11,7 +11,6 @@ type WorkspaceStats struct {
 	Agents      int
 	Messages24h int // messages sent in the 24 hours before now
 	Waiting     int // unexpired messages some targeted, unfiltered agent hasn't acked
-	Webhooks    int // fire hooks and listeners on unexpired messages, plus workspace webhooks and listeners
 }
 
 // unexpired is true for a message m that has neither reached its expiry
@@ -80,18 +79,6 @@ func (s *Store) ListWorkspaceStats(ctx context.Context, orgID string, now time.T
 		 GROUP BY m.workspace_id`,
 		[]any{orgID, nowMs}, func(st *WorkspaceStats, n int) { st.Waiting = n }); err != nil {
 		return nil, err
-	}
-	if err := add(`SELECT h.workspace_id, COUNT(*) FROM webhooks h JOIN messages m ON m.id = h.message_id
-		 WHERE h.org_id = ? AND `+unexpired+` GROUP BY h.workspace_id`,
-		[]any{orgID, nowMs}, func(st *WorkspaceStats, n int) { st.Webhooks = n }); err != nil {
-		return nil, err
-	}
-	// Workspace webhooks and listeners (the Webhooks tab) count too.
-	for _, table := range []string{"workspace_webhooks", "workspace_listeners"} {
-		if err := add(`SELECT workspace_id, COUNT(*) FROM `+table+` WHERE org_id = ? GROUP BY workspace_id`,
-			[]any{orgID}, func(st *WorkspaceStats, n int) { st.Webhooks += n }); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }

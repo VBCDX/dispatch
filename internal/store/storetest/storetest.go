@@ -76,12 +76,33 @@ func freshSchema(t testing.TB, base string) string {
 		defer db.Close()
 		_, _ = db.Exec("DROP SCHEMA " + schema + " CASCADE")
 	})
-	u, err := url.Parse(base)
+	dsn, err := testDSN(base, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return dsn
+}
+
+// testDSN points base at schema and turns synchronous_commit off.
+//
+// A store test on the CI runner is limited by how long a commit waits for
+// the disk. synchronous_commit=off drops only what would survive a crash of
+// the database server, which no test here simulates: a clean close, a reopen
+// and every assertion behave the same. A test that is about crash durability
+// must not use this helper.
+func testDSN(base, schema string) (string, error) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
 	q := u.Query()
 	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
-	return u.String()
+	q.Set("options", "-c synchronous_commit=off")
+	// url.Values writes the space in the options value as "+", and pgx
+	// percent-decodes the query without reading "+" as a space, so the
+	// server received the parameter name "+synchronous_commit" and refused
+	// every connection with SQLSTATE 42704. %20 is decoded as a space by
+	// pgx and by libpq, which is what the server's options parser expects.
+	u.RawQuery = strings.ReplaceAll(q.Encode(), "+", "%20")
+	return u.String(), nil
 }

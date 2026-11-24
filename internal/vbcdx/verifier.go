@@ -29,6 +29,20 @@ const (
 	// MinRefresh is the least time between two key refreshes for an
 	// unknown kid, so junk kids can't become a refresh storm.
 	MinRefresh = 30
+	// MaxKeyAge is how long a fetched key set is trusted before an assertion
+	// refreshes it. A refresh runs only when an assertion arrives (routine,
+	// once the set is this old) or when it names an unknown kid: there is no
+	// background fetcher.
+	//
+	// So a key the control plane removes is dropped at the next successful
+	// refresh, not at the removal. With steady traffic that is at most
+	// MaxKeyAge after the last fetch before the removal, plus TTL + 2*Skew
+	// for an assertion it signed while it was current. On a service that
+	// receives no traffic the key keeps working until the first request that
+	// follows, however late, and that request can itself be signed by the
+	// removed key. A restart drops it at once (the start-up fetch); the age
+	// is a build-time constant, not a setting.
+	MaxKeyAge = 5 * 60
 )
 
 // Scope is an org or workspace claim: its id and the caller's role, which is
@@ -83,10 +97,13 @@ type RefreshFunc func(ctx context.Context) ([]byte, error)
 type Verifier struct {
 	aud string
 
-	mu          sync.Mutex
-	current     map[string]ed25519.PublicKey
-	retired     map[string]retiredKey
-	lastRefresh *int64
+	mu      sync.Mutex
+	current map[string]ed25519.PublicKey
+	retired map[string]retiredKey
+
+	startedAt      *int64 // when the set handed to NewVerifier was fetched; ages it until a refresh succeeds
+	lastRefresh    *int64 // when a routine refresh was last attempted, or a fetch last succeeded
+	lastKidAttempt *int64 // when an unknown-kid fetch was last attempted, or a fetch last succeeded; paces that path alone
 
 	seenMu   sync.Mutex
 	jtis     map[string]int64
@@ -128,14 +145,16 @@ func ParseJWKS(jwks []byte) map[string]ed25519.PublicKey {
 	return out
 }
 
-// NewVerifier is a verifier for audience aud, starting from jwks (fetched at
-// start; it may be empty, and the first assertion then refreshes).
-func NewVerifier(aud string, jwks []byte) *Verifier {
+// NewVerifier is a verifier for audience aud, starting from jwks, which was
+// fetched at fetchedAt (Unix seconds). jwks may be empty (a start-up fetch
+// that failed), and the first assertion then refreshes.
+func NewVerifier(aud string, jwks []byte, fetchedAt int64) *Verifier {
 	return &Verifier{
-		aud:     aud,
-		current: ParseJWKS(jwks),
-		retired: map[string]retiredKey{},
-		jtis:    map[string]int64{},
+		aud:       aud,
+		current:   ParseJWKS(jwks),
+		retired:   map[string]retiredKey{},
+		startedAt: &fetchedAt,
+		jtis:      map[string]int64{},
 	}
 }
 
@@ -159,18 +178,42 @@ func (v *Verifier) key(kid string, now int64) (ed25519.PublicKey, bool) {
 }
 
 // mayRefresh reports whether an unknown kid may refresh now, and if so
-// records the attempt.
+// records the attempt. Its window is its own: a routine refresh, or a
+// failed one, never closes it.
 func (v *Verifier) mayRefresh(now int64) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.lastRefresh != nil {
-		d := now - *v.lastRefresh
+	if v.lastKidAttempt != nil {
+		d := now - *v.lastKidAttempt
 		if d < 0 {
 			d = -d
 		}
 		if d < MinRefresh {
 			return false
 		}
+	}
+	t := now
+	v.lastKidAttempt = &t
+	return true
+}
+
+// dueForRefresh reports whether a routine key-set refresh is due, marking
+// the attempt so concurrent verifies don't all fetch. The age is measured
+// from the last successful fetch, the last routine attempt (so a failed one
+// is not retried on every request), or the start-up fetch.
+func (v *Verifier) dueForRefresh(now int64) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	base := *v.startedAt
+	if v.lastRefresh != nil {
+		base = *v.lastRefresh
+	}
+	d := now - base
+	if d < 0 {
+		d = -d
+	}
+	if d < MaxKeyAge {
+		return false
 	}
 	t := now
 	v.lastRefresh = &t
@@ -200,6 +243,10 @@ func (v *Verifier) install(jwks []byte, now int64) bool {
 			delete(v.retired, kid)
 		}
 	}
+	// A fetched set answers every kid question, so it starts both windows.
+	t := now
+	v.lastRefresh = &t
+	v.lastKidAttempt = &t
 	return true
 }
 
@@ -260,6 +307,16 @@ func (v *Verifier) Verify(ctx context.Context, jws string, now int64, refresh Re
 		return Claims{}, Malformed
 	}
 	jti := *payload.Jti
+	// A routine refresh before the key lookup drops keys the control plane
+	// removed even when the assertion names a kid still in the old set. A
+	// failed fetch leaves the current keys untouched. It runs inline, so one
+	// request per MaxKeyAge pays for the fetch; that is the accepted cost of
+	// not running a background fetcher in every service.
+	if v.dueForRefresh(now) {
+		if fresh, err := refresh(ctx); err == nil {
+			v.install(fresh, now)
+		}
+	}
 	pk, ok := v.key(*header.Kid, now)
 	if !ok {
 		if !v.mayRefresh(now) {

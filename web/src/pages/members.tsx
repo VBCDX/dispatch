@@ -226,7 +226,7 @@ function MemberConfirm({ pending, onClose, members, defaults, onDone }: { pendin
         spec = {
           title: `Turn off writing for ${m.name} in ${ws.name}?`,
           rows: [
-            ['Can no longer', m.kind === 'agent' ? 'Send messages, retry webhooks, write shared context' : 'Post, retry webhooks, edit shared context', 'amber'],
+            ['Can no longer', m.kind === 'agent' ? 'Send messages, write shared context' : 'Post, edit shared context', 'amber'],
             ['Still can', m.kind === 'agent' ? 'Read what’s addressed to it' : 'See and search every message'],
             ['Already sent', 'Stays as it is'],
           ],

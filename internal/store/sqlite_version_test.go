@@ -17,6 +17,7 @@ import (
 // vulnerability entry maps this to the module, so this test is what catches
 // a downgrade.
 func TestBundledSQLiteHasThePageCacheFix(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(context.Background(), "sqlite://"+filepath.Join(t.TempDir(), "dispatch.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +56,7 @@ func atLeast(v string, min [3]int) (bool, error) {
 }
 
 func TestAtLeastReadsSQLiteVersions(t *testing.T) {
+	t.Parallel()
 	min := [3]int{3, 54, 0}
 	for _, c := range []struct {
 		v      string

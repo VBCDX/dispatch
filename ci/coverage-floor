@@ -1,0 +1,24 @@
+# The coverage floor. The first number is the total; each line after it
+# holds one package to its own floor: "<package> <percent>", the package
+# written as the table prints it. A floor of 100 means every statement.
+# A third number, when present, is the least covered statements the package
+# must keep: a percentage holds a package as it grows, the minimum holds it
+# as it shrinks. Every value is one the package reaches reproducibly,
+# truncated to a tenth, so it can be met today; a floor set at a value a
+# package reaches only sometimes would make the gate flake. It only rises;
+# 100 is the target.
+#
+# Every package the dispatch command compiles is listed: the import closure
+# of that command, not the release packaging, the console or this gate.
+92.0
+cmd/dispatch 95.2 421
+internal/agentauth 90.6 68
+internal/agentclient 81.5 53
+internal/auth 92.8 233
+internal/bus 56.0 23
+internal/config 100 125
+internal/messaging 86.6 246
+internal/seed 80.0 8
+internal/server 92.9 2020
+internal/store 91.3 1838
+internal/vbcdx 94.7 218

@@ -31,10 +31,7 @@ func linkCmd(args []string, stdout io.Writer) error {
 			return fmt.Errorf("the %s file exists; give a new path", f.flag)
 		}
 	}
-	key, csr, err := vbcdx.NewKeyAndCSR()
-	if err != nil {
-		return err
-	}
+	key, csr := vbcdx.NewKeyAndCSR()
 	if err := writeNew(*keyOut, key, 0o600); err != nil {
 		return err
 	}
@@ -42,7 +39,7 @@ func linkCmd(args []string, stdout io.Writer) error {
 		_ = os.Remove(*keyOut)
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "key: %s (0600, never copy it)\ncsr: %s (give it to vbcdx-control services add dispatch --csr)\n", *keyOut, *csrOut)
+	_, err := fmt.Fprintf(stdout, "key: %s (0600, never copy it)\ncsr: %s (give it to vbcdx-control services add dispatch --csr)\n", *keyOut, *csrOut)
 	return err
 }
 
