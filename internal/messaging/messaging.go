@@ -428,6 +428,10 @@ type Feed struct {
 	done    chan struct{}
 	onAck   func(seq uint64)
 	log     *slog.Logger
+	// errs reports the consumer's errors to whoever waits for them. The
+	// handler drops an error when the buffer already holds one, so the
+	// consumer never blocks on a reader that is not there.
+	errs chan error
 }
 
 // Subscribe starts delivering the membership's messages to deliver. The
@@ -487,7 +491,7 @@ func (h *Hub) Subscribe(ctx context.Context, membershipID, workspaceID string, s
 
 	f := &Feed{
 		cons: cons, From: from, nc: h.b.Conn(), pending: map[uint64]string{}, targeted: map[uint64]bool{}, skipped: map[uint64]string{},
-		acks: make(chan uint64, 1024), done: make(chan struct{}), onAck: onAck, log: h.log,
+		acks: make(chan uint64, 1024), done: make(chan struct{}), onAck: onAck, log: h.log, errs: make(chan error, 1),
 	}
 	f.cc, err = cons.Consume(func(m jetstream.Msg) {
 		meta, err := m.Metadata()
@@ -514,6 +518,10 @@ func (h *Hub) Subscribe(ctx context.Context, membershipID, workspaceID string, s
 		f.mu.Unlock()
 		deliver(seq, m.Data())
 	}, jetstream.PullMaxMessages(pullBatch), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+		select {
+		case f.errs <- err:
+		default:
+		}
 		h.log.Debug("agent consumer", "consumer", name, "err", err)
 	}))
 	if err != nil {

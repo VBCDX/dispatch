@@ -5,9 +5,12 @@ import (
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -65,5 +68,41 @@ func TestLinkCSR(t *testing.T) {
 		if err := run(t.Context(), args, nil, &out, nil); err == nil {
 			t.Errorf("%v accepted", args)
 		}
+	}
+}
+
+// writeNew syncs what it just wrote, and a sync that fails after a
+// successful write is reported to the caller: `link csr` then removes the
+// half-made key rather than trusting it. An ordinary file syncs fine, so the
+// descriptor is injected: a pipe takes the write and refuses the fsync with
+// EINVAL, which is the arm this pins.
+func TestWriteNewReportsASyncError(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	orig := openFile
+	openFile = func(string, int, os.FileMode) (*os.File, error) { return pw, nil }
+	t.Cleanup(func() { openFile = orig })
+
+	path := filepath.Join(t.TempDir(), "link.key")
+	err = writeNew(path, []byte("key material"), 0o600)
+	if !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("writeNew = %v, want the pipe's EINVAL from the sync", err)
+	}
+	// Closed before the error is returned, so a caller that removes the
+	// half-made key is not racing an open handle.
+	if err := pw.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("the descriptor is still open after writeNew returned: Close = %v", err)
+	}
+	// The write itself succeeded: the bytes are in the descriptor and only
+	// the sync failed.
+	got, err := io.ReadAll(pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "key material" {
+		t.Fatalf("the written bytes = %q", got)
 	}
 }

@@ -16,9 +16,10 @@ minisign signature carries the trusted comment `vbcdx-release @vbcdx/dispatch <v
 The binary is never run from `node_modules`: it reaches a host only through the verified
 install.
 
-## What CI does (`.forgejo/workflows/ci.yml`, job `release`)
+## What CI does (`.forgejo/workflows/ci.yml`, jobs `release` and `release-tag`)
 
-Every run (pull request, main, tag):
+On a pull request, a push to `main` and a manual dispatch, job `release` runs these steps; a `v*`
+tag runs the same anchored step list in job `release-tag`, on a `high-mem` runner:
 
 1. The release scripts' own tests: `ci/test-release-tag.sh` (real signed tags) and
    `ci/test-release-ci.sh` (fakes; which steps get which secret).
@@ -48,6 +49,10 @@ commit; signed by a key in main's `release/allowed_signers` once that file lists
    Forgejo npm registry (`NPM_PUBLISH_TOKEN`), and to the test registry when the
    `NPM_TEST_REGISTRY` variable names one (`NPM_TEST_REGISTRY_TOKEN`). A pre-release goes out
    as `next`, never `latest`. The public registries are refused.
+
+## Upgrading an existing deployment
+
+The server applies pending migrations at start: each file once, in version order, inside one transaction, and there is no down migration. This release's migration drops six tables — `mfa_factors`, `support_locks`, `outbox`, `outbox_consumers`, `applied_events` and `enrollment_tokens` — and only a backup taken before the upgrade restores their rows; reverting the binary restores the code, never the schema. **Before starting the new binary**, stop the app and copy `/data/dispatch.db` with its `-wal` and `-shm` files out of the volume (say, into `/var/backups/dispatch/`), then check the copy with `sqlite3 /var/backups/dispatch/dispatch.db 'PRAGMA integrity_check;'`; it must print `ok`. Restore by stopping the app and copying the three files back together.
 
 ## Cutting a release
 

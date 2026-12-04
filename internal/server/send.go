@@ -46,7 +46,7 @@ func (s *Server) checkThread(ctx context.Context, m *messaging.Message) error {
 	}
 	t := store.ThreadRoot{Parent: root.ThreadID, Author: store.Recipient{Kind: root.Author.Kind, ID: root.Author.ID}, To: root.To}
 	if !found {
-		t, found, err = s.store.MessageThreadRoot(ctx, m.OrgID, m.WorkspaceID, m.ThreadID)
+		t, found, err = s.threadRoot(ctx, m.OrgID, m.WorkspaceID, m.ThreadID)
 		if err != nil {
 			return err
 		}

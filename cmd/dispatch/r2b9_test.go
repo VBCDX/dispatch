@@ -47,7 +47,9 @@ func r2b9Env(t *testing.T) {
 }
 
 // r2b9Local points DATA_DIR, LISTEN_ADDR and PUBLIC_URL at a fresh directory
-// and a free loopback port, and returns both.
+// and a free loopback port, and returns both. A row that is meant to start
+// serve uses r2b9LocalHeld instead: freeAddr closes its listener, so the port
+// can be taken before serve binds it.
 // serial: sets environment variables
 func r2b9Local(t *testing.T) (addr, dataDir string) {
 	t.Helper()
@@ -59,6 +61,22 @@ func r2b9Local(t *testing.T) (addr, dataDir string) {
 	return addr, dataDir
 }
 
+// r2b9LocalHeld is r2b9Local for a row that starts serve: the main listener is
+// bound here and serve adopts it through the listen seam, so no neighbour can
+// take the port between the choice and the bind. The listener is the one the
+// row must read when it proves a shutdown; serve is the only thing that closes
+// it before the row's cleanup.
+// serial: sets environment variables and swaps the package's listen.
+func r2b9LocalHeld(t *testing.T) (addr, dataDir string, held *heldListen) {
+	t.Helper()
+	dataDir = t.TempDir()
+	addr, held = holdListen(t)
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("LISTEN_ADDR", addr)
+	t.Setenv("PUBLIC_URL", "http://"+addr)
+	return addr, dataDir, held
+}
+
 // r2b9Srv is one serve() call running in the background.
 type r2b9Srv struct {
 	t      *testing.T
@@ -67,8 +85,8 @@ type r2b9Srv struct {
 	// client is the row's own, so stop can drop its idle connections: a
 	// dialed-but-unused one makes http.Server.Shutdown wait five seconds.
 	client *http.Client
-	// addr and linkAddr are the addresses this attempt was given, after any
-	// re-pick: the row reads them instead of the values it set itself.
+	// addr and linkAddr are the addresses this start was given: the row reads
+	// them instead of the values it set itself.
 	addr     string
 	linkAddr string
 }
@@ -83,7 +101,7 @@ func r2b9Spawn(t *testing.T) *r2b9Srv {
 		cancel: cancel,
 		// The timeout bounds every /readyz poll: a listener that took this
 		// port and accepts without answering would otherwise block the poll,
-		// and the poll could never see serve's bind error and retry.
+		// and the poll could never see serve's bind error.
 		client:   &http.Client{Timeout: 2 * time.Second},
 		addr:     os.Getenv("LISTEN_ADDR"),
 		linkAddr: os.Getenv("VBCDX_LINK_ADDR"),
@@ -95,42 +113,24 @@ func r2b9Spawn(t *testing.T) *r2b9Srv {
 
 // r2b9Start starts serve with the environment as it stands and returns it once
 // its main listener answers /readyz, and in control-plane mode once its link
-// listener accepts a connection too. freeAddr picks a port by opening and
-// closing a listener, so anything on the host can take that port before serve
-// binds it; a start that exits first with "bind: address already in use", on
-// either listener, picks new ports and starts again, at most three times. Only
-// the port choice is retried, never an assertion: everything a row proves
-// happens after a bind has succeeded.
+// listener accepts a connection too. Rows that call it hold every address
+// serve binds (r2b9LocalHeld for the main listener, holdListen for the link),
+// so the port is never free and there is nothing to re-pick: a start that
+// exits with an error fails the row with that error, which is the failure the
+// row is there to see. Retrying with new ports would bind a listener the row
+// does not hold and make an assertion read a server that never ran.
 func r2b9Start(t *testing.T) *r2b9Srv {
 	t.Helper()
-	for attempt := 1; ; attempt++ {
-		s := r2b9Spawn(t)
-		err := s.waitReady()
-		if err == nil && s.linkAddr != "" {
-			err = s.waitListening()
-		}
-		if err == nil {
-			return s
-		}
-		if attempt == 4 || !strings.Contains(err.Error(), "bind: address already in use") {
-			t.Fatalf("serve did not start: %v", err)
-		}
-		r2b9Repick(t)
+	s := r2b9Spawn(t)
+	if err := s.waitReady(); err != nil {
+		t.Fatalf("serve did not start: %v", err)
 	}
-}
-
-// r2b9Repick picks the ports for the next attempt.
-// serial: sets environment variables
-func r2b9Repick(t *testing.T) {
-	t.Helper()
-	if os.Getenv("LISTEN_ADDR") != "" {
-		addr := freeAddr(t)
-		t.Setenv("LISTEN_ADDR", addr)
-		t.Setenv("PUBLIC_URL", "http://"+addr)
+	if s.linkAddr != "" {
+		if err := s.waitListening(); err != nil {
+			t.Fatalf("serve did not start the link listener: %v", err)
+		}
 	}
-	if os.Getenv("VBCDX_LINK_ADDR") != "" {
-		t.Setenv("VBCDX_LINK_ADDR", freeAddr(t))
-	}
+	return s
 }
 
 // waitReady answers when /readyz on the main listener is 200. A start that has
@@ -465,7 +465,7 @@ func TestR2B9ServeListenAddressTaken(t *testing.T) {
 // SEED_DEMO_DATA loads the demo data into the empty store serve opened.
 func TestR2B9ServeSeedsAnEmptyDatabase(t *testing.T) {
 	r2b9Env(t)
-	_, dataDir := r2b9Local(t)
+	_, dataDir, _ := r2b9LocalHeld(t)
 	t.Setenv("SEED_DEMO_DATA", "true")
 
 	s := r2b9Start(t)
@@ -501,7 +501,7 @@ func TestR2B9ServeZitadelStarts(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r2b9Env(t)
-			r2b9Local(t)
+			r2b9LocalHeld(t)
 			t.Setenv("AUTH_MODE", "zitadel")
 			t.Setenv("OIDC_ISSUER", provider.Issuer())
 			t.Setenv("OIDC_CLIENT_ID", "r2b9-client")
@@ -703,11 +703,12 @@ func r2b9LinkServesAControlCert(t *testing.T, addr, cert, key string) bool {
 func TestR2B9ControlPlaneMode(t *testing.T) {
 	t.Run("main.go:203-228 the keys are reachable and the link listener serves", func(t *testing.T) {
 		r2b9Env(t)
-		r2b9Local(t)
+		r2b9LocalHeld(t)
 		cert, key, controlCert, controlKey := r2b9ServiceAndControlFiles(t)
 		keys, keyHits := r2b9KeysServer(t, cert, key, http.StatusOK)
 		defer keys.Close()
-		r2b9ControlPlane(t, freeAddr(t), keys.URL, cert, key)
+		linkAddr, heldLink := holdListen(t)
+		r2b9ControlPlane(t, linkAddr, keys.URL, cert, key)
 
 		log := r2b9CaptureLog(t)
 		s := r2b9Start(t)
@@ -730,7 +731,7 @@ func TestR2B9ControlPlaneMode(t *testing.T) {
 		if err := s.stop(); err != nil {
 			t.Fatalf("serve returned %v on shutdown (187-188)", err)
 		}
-		if !r2b9NothingListens(t, s.linkAddr) {
+		if !heldLink.wasClosed() {
 			t.Error("the link listener is still serving after a clean shutdown (187-188)")
 		}
 		// jwks being discarded after the fetch is covered but not pinned: that
@@ -758,12 +759,12 @@ func TestR2B9ControlPlaneMode(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r2b9Env(t)
-			r2b9Local(t)
+			r2b9LocalHeld(t)
 			dir := t.TempDir()
 			cert, key := serviceFiles(t, dir, vbcdx.ServiceURI)
 			keys, _ := row.server(t, cert, key)
 			defer keys.Close()
-			linkAddr := freeAddr(t)
+			linkAddr, _ := holdListen(t)
 			r2b9ControlPlane(t, linkAddr, keys.URL, cert, key)
 
 			stopLog := r2b9CaptureStderr(t)

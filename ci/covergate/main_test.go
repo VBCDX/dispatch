@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -548,37 +550,44 @@ func TestFloorFileTolerances(t *testing.T) {
 
 // The repo's own floor file is pinned here, not just parsed: every unit the
 // CLI compiles is listed, each line carries a minimum as well as a floor,
-// and the values are the ones measured on main a99ec179 (CI go job 32500).
+// and the values are the low measured in the go job, truncated to a tenth.
 // A floor edited in a PR has to edit this table too, so the population
 // cannot quietly fall back to a total-only gate, and a minimum cannot be
 // dropped one line at a time.
 //
-// internal/agentauth is the one line below its printed measurement (92.0),
-// and deliberately: cache.go's caller-gives-up return is covered only when
-// an outside caller's context expires during a load, which no test in that
-// package drives. It read 69/75 in one CI run and 68/75 in the next and in
-// 12 local runs, so 68 is what the package reaches reproducibly and the
-// floor is set there. A floor set at 69 would fail on a fast run.
+// internal/agentclient is the one line above its three-head low: 53, 53, 65 of
+// 65 is the arms test landing on the third head, and 65/65 is exact, so the
+// floor is 100 with a minimum of 65. internal/bus and internal/vbcdx sit at
+// this head's exact measurement because the arms merge moved their
+// denominators: bus grew by one statement and vbcdx shrank by two when a dead
+// arm was deleted. The total stays below its measurement until a later
+// change arms it.
 func TestFloorFilePinsEveryInScopePackage(t *testing.T) {
 	total, pkgs, err := readFloor("../coverage-floor")
 	if err != nil {
 		t.Fatalf("ci/coverage-floor: %v", err)
 	}
-	if want := int64(92000); total != want {
+	if want := int64(95000); total != want {
 		t.Errorf("the total is %g%%, want %g%%", pct(total), pct(want))
 	}
 	want := map[string]pkgFloor{
-		"cmd/dispatch":         {percent: 95200, min: 421},
-		"internal/agentauth":   {percent: 90600, min: 68},
-		"internal/agentclient": {percent: 81500, min: 53},
-		"internal/auth":        {percent: 92800, min: 233},
-		"internal/bus":         {percent: 56000, min: 23},
+		"cmd/dispatch":         {percent: 99500, min: 440},
+		"internal/agentauth":   {percent: 100000, min: 75},
+		"internal/agentclient": {percent: 100000, min: 65},
+		"internal/auth":        {percent: 99200, min: 249},
+		"internal/bus":         {percent: 100000, min: 42},
 		"internal/config":      {percent: 100000, min: 125},
-		"internal/messaging":   {percent: 86600, min: 246},
-		"internal/seed":        {percent: 80000, min: 8},
-		"internal/server":      {percent: 92900, min: 2020},
-		"internal/store":       {percent: 91300, min: 1838},
-		"internal/vbcdx":       {percent: 94700, min: 218},
+		"internal/messaging":   {percent: 99600, min: 284},
+		"internal/seed":        {percent: 100000, min: 10},
+		"internal/server":      {percent: 92800, min: 2031},
+		"internal/store":       {percent: 94400, min: 1909},
+		"internal/vbcdx":       {percent: 100000, min: 228},
+		// The console's embed package is the closure's one non-CLI unit: the
+		// glue that embeds the built console assets. It is floored at its
+		// measured low, not at 100, because one statement is uncovered in
+		// every run: the panic after fs.Sub, which the embed directive is
+		// why no test can reach.
+		"web": {percent: 75000, min: 3},
 	}
 	if len(pkgs) != len(want) {
 		t.Errorf("ci/coverage-floor holds %d packages, want the %d the CLI compiles: %v", len(pkgs), len(want), sortedKeys(pkgs))
@@ -600,5 +609,74 @@ func TestFloorFilePinsEveryInScopePackage(t *testing.T) {
 		if got.min == 0 {
 			t.Errorf("ci/coverage-floor: %s has no minimum; a percentage alone lets a shrinking package pass", pkg)
 		}
+	}
+}
+
+// TestEveryCompiledPackageIsClassified asks the toolchain, not a table: every
+// module-local package in `go list -deps` of the dispatch command must be
+// either floored in ci/coverage-floor or fully excluded in
+// ci/coverage-exclusions. A package added to the command's closure in a later
+// PR therefore fails here until someone classifies it, instead of quietly
+// joining the tree unfenced or silently leaving the measured population.
+//
+// The reverse direction — a floored package that the command does not
+// compile — is TestFloorFilePinsEveryInScopePackage's, against its pinned
+// table. A web/ exclusion cannot classify a package here: every web/ line
+// belongs to the web gate (readExclusions), so it excludes nothing from the
+// Go profile and a package relying on one would still be unclassified.
+func TestEveryCompiledPackageIsClassified(t *testing.T) {
+	root := filepath.Join("..", "..")
+	cmd := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", mod+"/cmd/dispatch")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		var stderr string
+		if ee, ok := err.(*exec.ExitError); ok {
+			stderr = string(ee.Stderr)
+		}
+		t.Fatalf("go list -deps %s/cmd/dispatch: %v: %s", mod, err, stderr)
+	}
+	_, pkgs, err := readFloor("../coverage-floor")
+	if err != nil {
+		t.Fatalf("ci/coverage-floor: %v", err)
+	}
+	excl, err := readExclusions("../coverage-exclusions")
+	if err != nil {
+		t.Fatalf("ci/coverage-exclusions: %v", err)
+	}
+	// A directory exclusion fully classifies every package under it; a
+	// file exclusion classifies a part of a package, not the package.
+	fullyExcluded := func(pkg string) bool {
+		for _, e := range excl {
+			if !e.web && strings.HasSuffix(e.path, "/") && strings.HasPrefix(pkg+"/", e.path) {
+				return true
+			}
+		}
+		return false
+	}
+	var compiled []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if pkg := strings.TrimSpace(line); pkg != "" && strings.HasPrefix(pkg, mod) {
+			compiled = append(compiled, pkg)
+		}
+	}
+	// A silent empty answer (a broken toolchain, a wrong path) would make the
+	// loop below pass while checking nothing.
+	if len(compiled) < 10 {
+		t.Fatalf("go list -deps %s/cmd/dispatch reported %d module-local packages (%v); want the command's whole closure", mod, len(compiled), compiled)
+	}
+	sort.Strings(compiled)
+	for _, pkg := range compiled {
+		rel := strings.TrimPrefix(pkg, mod+"/")
+		if rel == mod {
+			rel = ""
+		}
+		if _, ok := pkgs[rel]; ok {
+			continue
+		}
+		if fullyExcluded(rel) {
+			continue
+		}
+		t.Errorf("%s compiles %s, which is in neither ci/coverage-floor nor a directory entry of ci/coverage-exclusions: classify it", mod+"/cmd/dispatch", rel)
 	}
 }

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # 1. Web app: the same `npm ci && npm run build` CI runs.
-# node:22-alpine, pinned by digest; let Renovate/Dependabot bump it.
+# node:22-alpine, pinned by digest; re-pin it by hand (no dependency bot watches this repo).
 FROM node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
@@ -10,7 +10,7 @@ COPY web/ ./
 RUN npm run build
 
 # 2. Go binary, static (no cgo), with the web build embedded.
-# golang:1.27.4-alpine, pinned by digest; let Renovate/Dependabot bump it.
+# golang:1.27.4-alpine, pinned by digest; re-pin it by hand (no dependency bot watches this repo).
 FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
 WORKDIR /src
 COPY go.mod go.sum ./

@@ -8,14 +8,16 @@
 // first-party.txt and SOURCE.
 //
 // SOURCE says where the shared files came from. In the repository that owns them it is the
-// word `canonical`. In every other repository it is, line by line: the owning repository's
-// URL (CANONICAL_URL, exactly), the release tag the files were copied at, the 40-hex commit
-// of that tag, an empty line, and that commit's SHA256SUMS. Where the files were copied at
+// word `canonical`. In every other repository it is, line by line: the owning repository as
+// owner/name (CANONICAL_REPOSITORY, exactly; no host), the release tag the files were copied
+// at, the 40-hex commit of that tag, an empty line, and that commit's SHA256SUMS. The earlier
+// first line, the URL LEGACY_URL, is still read, exactly, with a note, so that a copy can move
+// to the name while its base branch's check still asks for the URL. Where the files were copied at
 // a commit that has no tag yet, the tag line is a commit pin, `vX.Y.Z-commit.<40-hex>`
 // (X.Y.Z the release it will become): it must name the commit line's id, in full. The copy is bound to it: the
-// URL must be the one this file names, the local SHA256SUMS must be the recorded list byte
-// for byte, and every file must hash to it. Nothing is fetched: that the tag is the owning
-// repository's and points at the commit is for a reviewer to compare.
+// first line must be the one this file names, the local SHA256SUMS must be the recorded list
+// byte for byte, and every file must hash to it. Nothing is fetched: that the tag is the
+// owning repository's and points at the commit is for a reviewer to compare.
 //
 // Only the owning repository may say `canonical`. Where the CI variable GITHUB_REPOSITORY is
 // set, it must name that repository (CANONICAL_REPOSITORY, compared without regard to case):
@@ -35,8 +37,11 @@ export const SHARED = ["README.md", "gate.mjs", "scan.mjs", "scan.test.mjs", "ve
 
 /** The repository that owns the shared files, as owner/name: the only one whose SOURCE is `canonical`. */
 export const CANONICAL_REPOSITORY = "VBCDX/vbcdx";
-/** Where a copy says its files came from: the first line of its SOURCE, exactly. */
-export const CANONICAL_URL = "https://github.com/VBCDX/vbcdx.git";
+/**
+ * The earlier first line of a copy's SOURCE. It is read, exactly, with a note, until the
+ * copies have moved to CANONICAL_REPOSITORY; then it is refused like any other source.
+ */
+export const LEGACY_URL = "https://github.com/VBCDX/vbcdx.git";
 /** Where one of these is set, the run is a CI job. The same list as the scanner's. */
 export const CI_VARIABLES = ["CI", "GITHUB_ACTIONS", "FORGEJO_ACTIONS", "GITEA_ACTIONS"];
 
@@ -54,15 +59,15 @@ const printable = (text) => String(text).replace(/[\u0000-\u001f\u007f\u0085\u20
 export class SourceError extends Error {}
 
 /**
- * { canonical: true } for the owning repository, or { canonical: false, url, tag, commit, sums }
+ * { canonical: true } for the owning repository, or { canonical: false, origin, tag, commit, sums }
  * for a copy. The form is checked here (a first line, a release tag, a commit id); whether
- * the first line is the owning repository's URL is for the caller, which refuses another.
+ * the first line names the owning repository is for the caller, which refuses another.
  */
 export function parseSource(text) {
   if (text === "canonical\n") return { canonical: true };
   const m = COPY_SOURCE.exec(text);
-  if (!m) throw new SourceError("SOURCE must hold `canonical`, or four things: the owning repository's URL, a release tag (vX.Y.Z), its 40-hex commit id, and after an empty line that commit's SHA256SUMS");
-  return { canonical: false, url: m[1], tag: m[2], commit: m[3], sums: m[4] ?? "" };
+  if (!m) throw new SourceError("SOURCE must hold `canonical`, or four things: the owning repository as owner/name, a release tag (vX.Y.Z), its 40-hex commit id, and after an empty line that commit's SHA256SUMS");
+  return { canonical: false, origin: m[1], tag: m[2], commit: m[3], sums: m[4] ?? "" };
 }
 
 const walk = (dir, prefix = "") => readdirSync(dir).sort().flatMap((name) => {
@@ -75,14 +80,16 @@ const walk = (dir, prefix = "") => readdirSync(dir).sort().flatMap((name) => {
 export const verifyDir = (dir, env = process.env) => inspectDir(dir, env).problems;
 
 /**
- * { problems, checked, unchecked }: every reason the directory is refused; the repository a
- * `canonical` SOURCE was checked against (null when it was not, or SOURCE names a commit);
- * and whether a `canonical` SOURCE went unchecked because no repository is named.
+ * { problems, checked, unchecked, legacy }: every reason the directory is refused; the
+ * repository a `canonical` SOURCE was checked against (null when it was not, or SOURCE names
+ * a commit); whether a `canonical` SOURCE went unchecked because no repository is named; and
+ * whether a copy's SOURCE names its source by the earlier first line, LEGACY_URL.
  */
 export function inspectDir(dir, env = process.env) {
   const problems = [];
   let checked = null;
   let unchecked = false;
+  let legacy = false;
   const present = walk(dir);
   for (const p of present) if (!p.file) problems.push(`${p.rel} is not a regular file`);
   const names = new Set(present.map((p) => p.rel));
@@ -108,7 +115,9 @@ export function inspectDir(dir, env = process.env) {
   if (names.has("SOURCE")) {
     const source = parseSource(readFileSync(join(dir, "SOURCE"), "utf8"));
     if (!source.canonical) {
-      if (source.url !== CANONICAL_URL) problems.push(`SOURCE names another source than ${CANONICAL_URL}`);
+      // The name, byte for byte; or, until the copies have moved, the earlier URL, byte for byte.
+      if (source.origin === LEGACY_URL) legacy = true;
+      else if (source.origin !== CANONICAL_REPOSITORY) problems.push(`SOURCE names another source than ${CANONICAL_REPOSITORY}`);
       if (source.sums !== sums) problems.push("SHA256SUMS is not the list SOURCE records for its commit");
       // A commit pin, `vX.Y.Z-commit.<40-hex>`, says it is no tag: it must name the commit
       // on the next line, in full.
@@ -122,7 +131,7 @@ export function inspectDir(dir, env = process.env) {
       else checked = repository;
     }
   }
-  return { problems, checked, unchecked };
+  return { problems, checked, unchecked, legacy };
 }
 
 // Run only when started as a program, not when imported (the tests import it). Both sides
@@ -143,15 +152,16 @@ function startedAsProgram() {
 
 if (startedAsProgram()) {
   const dir = resolve(process.argv[2] ?? dirname(fileURLToPath(import.meta.url)));
-  let problems, checked, unchecked;
+  let problems, checked, unchecked, legacy;
   try {
-    ({ problems, checked, unchecked } = inspectDir(dir));
+    ({ problems, checked, unchecked, legacy } = inspectDir(dir));
   } catch (err) {
     process.stderr.write(`general-use: the directory could not be checked: ${err instanceof SourceError ? err.message : err.code || err.name || "error"}\n`);
     process.exit(2);
   }
   for (const p of problems) process.stderr.write(`general-use: ${printable(p)}\n`);
   if (unchecked) process.stderr.write("general-use: note: SOURCE says canonical and GITHUB_REPOSITORY is not set: which repository this is was not checked\n");
+  if (legacy) process.stderr.write(`general-use: note: SOURCE names its source by the earlier URL; write its first line as ${CANONICAL_REPOSITORY}\n`);
   if (checked !== null) process.stdout.write(`general-use: SOURCE is canonical, checked against GITHUB_REPOSITORY ${checked}\n`);
   process.stdout.write(`general-use: ci/general-use is ${problems.length ? "REFUSED" : "the pinned copy"}\n`);
   process.exit(problems.length ? 1 : 0);

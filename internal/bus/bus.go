@@ -55,9 +55,28 @@ type Bus struct {
 	js jetstream.JetStream
 }
 
+// What Start builds the embedded server from. Each constructor refuses only an
+// option Start does not pass, so with Start's fixed options the error it returns
+// has no input that produces it (docs/coverage-arms.tsv records the attempts).
+// They are variables so a test can replace one with a failure and check the
+// cleanup Start owes the step before it: a failed Start that left a server
+// running or a connection open would hold the store directory and the process's
+// goroutines for the rest of its life. Production never replaces them.
+var (
+	newServer = server.NewServer
+
+	// The in-process connection, and the reason this file is the one the egress
+	// gate pins for nats.Connect: it dials no socket.
+	connectInProcess = func(ns *server.Server) (*nats.Conn, error) {
+		return nats.Connect("", nats.InProcessServer(ns), nats.Name("dispatch"), nats.MaxReconnects(-1))
+	}
+
+	newJetStream = jetstream.New
+)
+
 // Start boots the embedded server and connects to it in process.
 func Start(ctx context.Context, opts Options) (*Bus, error) {
-	ns, err := server.NewServer(&server.Options{
+	ns, err := newServer(&server.Options{
 		ServerName: "dispatch",
 		DontListen: true,
 		JetStream:  true,
@@ -77,12 +96,12 @@ func Start(ctx context.Context, opts Options) (*Bus, error) {
 		return nil, errors.New("bus: embedded NATS server did not become ready")
 	}
 
-	nc, err := nats.Connect("", nats.InProcessServer(ns), nats.Name("dispatch"), nats.MaxReconnects(-1))
+	nc, err := connectInProcess(ns)
 	if err != nil {
 		ns.Shutdown()
 		return nil, fmt.Errorf("bus: in-process connect: %w", err)
 	}
-	js, err := jetstream.New(nc)
+	js, err := newJetStream(nc)
 	if err != nil {
 		nc.Close()
 		ns.Shutdown()

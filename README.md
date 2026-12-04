@@ -47,7 +47,7 @@ The workflows in `.forgejo/workflows/` (`ci.yml`, `dependency-scan.yml`) are **F
 use `runs-on: self-hosted` and expect a runner with a Docker-in-Docker daemon reachable over TCP at
 the job network's gateway. GitHub does not run them. The only workflow GitHub runs is
 `.github/workflows/pages.yml`, which publishes the mock below to GitHub Pages and needs no secrets.
-To run the same checks yourself, see [Tests and the latency benchmark](#tests-and-the-latency-benchmark).
+To run the same checks yourself, see [Tests and the latency benchmark](#tests-and-the-latency-benchmark). Every job that compiles Go (`go`, `govulncheck`, `docker`, `benchmark`, `compose`, `release`) also needs the `high-mem` label (`runs-on: [self-hosted, high-mem]`): their compile runs out of memory on a small runner.
 
 ## Prototype
 
@@ -209,16 +209,19 @@ These need a control-plane session first (signed out, they exit 3), signed in th
 as the installer's docs describe. The sidecar holds that session. The caller's host needs no
 Dispatch token, and no request leaves it except through the sidecar's tunnel.
 
-**An agent identity cannot use Dispatch in control-plane mode in this release: the agent's process
-works as the person signed in on its sidecar.** The link refuses any caller that is not a user, the
-sidecar's only sign-in is `auth login pw` with an email and a password (`auth login token` prints
-`not supported by this version`), and its `dispatch agents …` commands are not built yet: each
-prints the same. The server serves no `/agent/v1/*` either (every such path answers 404), and the console's
-enrol and token routes are not registered. You can create an agent record and add it to a workspace
-(`--kind agent` above), but Dispatch refuses it as a caller. So the agent's process sends and lists
-with the `dispatch messages` commands above, as the signed-in user, and learns of new messages by
-listing with `--after` the last position it has seen. `--body` is on the command line, so other
-users of the host can see it in the process list: never put a secret in a message.
+**An agent's identity reaches Dispatch through the link, as the assertion the control plane
+forwards; Dispatch's own agent API is off in control-plane mode.** The link admits a user on every
+route, and an agent on every workspace route — listing messages, sending a message, listing
+deliveries and acking a delivery — when the agent's assertion carries a workspace role there. The org
+delivery get and set admit only a user: they are the control plane's own operation. The sidecar's
+only sign-in is `auth login pw`
+with an email and a password (`auth login token` prints `not supported by this version`), and its
+`dispatch agents …` commands are not built yet: each prints the same. The server serves no
+`/agent/v1/*` either (every such path answers 404), and the console's enrol and token routes are not
+registered. You can create an agent record and add it to a workspace (`--kind agent` above); with the
+control plane's assertion it reads and writes in that workspace, and nowhere else, and it learns of
+new messages by listing with `--after` the last position it has seen. `--body` is on the command line,
+so other users of the host can see it in the process list: never put a secret in a message.
 
 ### Targeted messages
 
@@ -368,7 +371,8 @@ docker run -d --name dispatch -p 127.0.0.1:8080:8080 -v dispatch-data:/data \
 The SQLite database and the JetStream store live in the `dispatch-data` volume (`/data`). Pass any
 other setting from [`.env.example`](.env.example) with `-e` or `--env-file`. Once you have signed
 in, the bootstrap password is no longer used; drop it from your environment. The Forgejo CI runs
-both quick starts on every pull request, with no identity provider configured.
+both quick starts on every push to `main` (and on a tag), not on pull requests, with no identity
+provider configured.
 
 ## Configuration
 
@@ -377,7 +381,7 @@ all of them. The defaults run Dispatch on `http://localhost:8080` with local acc
 The ones you are most likely to set:
 
 - `PUBLIC_URL`: the URL people open (https unless the host is localhost).
-- `DATABASE_URL`: Postgres or SQLite (default SQLite in `DATA_DIR`).
+- `DATABASE_URL`: Postgres or SQLite (default SQLite in `DATA_DIR`). The upgrade and backup step in [RELEASE.md](RELEASE.md) documents SQLite; a Postgres deployment must take `pg_dump` instead, and the SQLite copy step does not apply to it.
 - `AUTH_MODE`: `local` (the default), `zitadel` or `both`, plus `OIDC_*` for single sign-on (see
   [Single sign-on](#single-sign-on-optional)).
 - `BOOTSTRAP_ADMIN_*`: the first account, for installs without a shell.
@@ -506,6 +510,11 @@ go test -run '^$' -bench 'WebSocketPubSub|AgentSendReceive' -benchtime 5000x ./i
 ```
 
 With a Postgres URL, every database test also runs against Postgres, each test in its own schema.
+CI runs `go test` with an explicit `-timeout`: Go's default ceiling is 10m for one test binary, and
+the slowest package can run past it on a busy runner. The flag bounds each test binary separately,
+not the step as a whole, so its value has to clear the worst package rather than the suite's total.
+It is 16m today, chosen from measured step durations (p50 and p95) at roughly 1.5x p95. If a package
+starts approaching that ceiling, raise it from a measurement rather than by feel.
 The benchmarks measure one message at a time on one node and report p50 and p99 latency.
 `AgentSendReceive` is the agent path: one agent's socket in, the token check from memory, publish to
 JetStream, and the other agent's durable consumer out to its socket. `WebSocketPubSub` is the

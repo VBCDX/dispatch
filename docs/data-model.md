@@ -1,18 +1,27 @@
 # Data model
 
-Dispatch keeps its records in one SQL database, either Postgres or SQLite. The tables come from the storage schema in `mocks/schema/` on the `data-schema` branch, and the migrations live in `internal/store/migrations/`:
+Dispatch keeps its records in one SQL database, either Postgres or SQLite. The migrations in `internal/store/migrations/` are the schema's definition. `0002` and `0003` were translated from the storage mock schema in `mocks/schema/`, which is on the `data-schema` branch and not on `main` — so read the migrations here, and check that branch out when you want the mock:
 
 | Migration | What it holds |
 |---|---|
 | `0001_init.sql` | The sign-in starter's `users`, `identities` and `sessions` |
-| `0002_shared.sql` | The shared suite records from `mocks/schema/shared/`: orgs, workspaces, workspace memberships, agents, audit events, outbox, applied events. It also adds the auth model: org memberships, invitations, MFA factors, support locks and suspensions. `users`, `identities` and `sessions` are altered in place to match it. |
-| `0003_dispatch.sql` | Dispatch's own records from `mocks/schema/dispatch/`, plus one table added for the screens (`notification_preferences`) |
+| `0002_shared.sql` | The shared suite records: orgs, workspaces, workspace memberships, agents, audit events, outbox, applied events. It also adds the auth model: org memberships, invitations, MFA factors, support locks and suspensions. `users`, `identities` and `sessions` are altered in place to match it. |
+| `0003_dispatch.sql` | Dispatch's own records, plus one table added for the screens (`notification_preferences`) |
+| `0004_shared_signin.sql` | Shared sign-in: the OIDC issuer, subject and session id on a browser session, and the logout tokens already acted on |
+| `0005_webhooks.sql` | Workspace webhooks, the deliveries they make and the listeners outside systems post to, with a record of every call |
+| `0006_targeted.sql` | Targeted messages: their recipients, and one delivery per recipient for the push and pull transports to share |
+| `0007_push.sql` | The push schedule for a pending delivery, and each principal's choice of push or pull |
+| `0008_drop_unused_tables.sql` | Drops the tables that came over with the mock schema and never had a reader, a writer or a seed row; no live table has a foreign key into them: `mfa_factors`, `support_locks`, `outbox`, `outbox_consumers`, `applied_events`, `enrollment_tokens`. `message_blobs` stays: it is the only storage a `blob` body can occupy (`messages.body_blob_id` / `payload_blob_id` point into it, and the CHECK in `0003_dispatch.sql` requires a blob id when `body_storage = 'blob'`). Nothing reads or writes it yet: the intended reader (`GetMessageBlob` / `ListMessageBlobs`) is not in the tree yet |
+
+Migrations only go forward. Each file is applied once, in version order, inside one transaction, and there is no down migration; going back to an older schema means restoring the backup taken before the upgrade. A migration that drops a table or a column is the case where that backup is the only way back.
+
+Five of the tables `0008` drops are shared-suite tables created by `0002_shared.sql` — `mfa_factors`, `support_locks`, `outbox`, `outbox_consumers` and `applied_events` — so a suite auth or outbox component must never be pointed at a database where `0008` will run: those are separate records, and the drop is forward-only.
 
 The agent message path doesn't touch these tables. Sending and delivering run on embedded NATS, and permission checks run from memory. SQL is the record behind history, search, receipts and configuration. The one read on the send path: a reply's root is looked up in the stream by its own subject (`ws.<workspace>.msg.<message>`), and only when the stream doesn't hold it (older than the stream's 7 days, or published before per-message subjects) is `messages` read, by id, org and workspace.
 
 ## How the schema was translated
 
-The rules are mechanical, so that Keyhole's port of `mocks/schema/shared/` (VBCDX/keyhole) produces the same shared tables:
+The rules are mechanical, so that Keyhole's port of the shared tables (VBCDX/keyhole) produces the same ones:
 
 - **Names.** Each Mongo collection becomes a table with the same name. `_id` becomes `id`, a text column holding the prefixed public ID (`org_acme`, `ws_rel`). Field names become snake_case.
 - **Timestamps.** Every instant is a `BIGINT` of Unix milliseconds, as in `0001`. Instants inside JSON columns (webhook attempts, for example) are Unix milliseconds too.
@@ -30,7 +39,7 @@ The rules are mechanical, so that Keyhole's port of `mocks/schema/shared/` (VBCD
 - **Left out on purpose:**
   - **Mongo text indexes.** Full-text search is not built yet.
   - **GridFS overflow for blobs** (`message_blobs.gridFsId`) is gone: `data` always holds the content.
-  - **The Redis key-spaces and cache notes** (`redis.md`, `cache.md`) are not data in SQL.
+  - **The Redis key-spaces and cache notes** (`mocks/schema/cache.md` and `mocks/schema/dispatch/redis.md` on `data-schema`) are not data in SQL.
 - **The suite and Dispatch audit rows share one table**, `audit_events`. `shared = true` marks a suite row, and a CHECK enforces the schema's rule that a shared row has no `detail` or `link` and is `admin` or `support`.
 
 ### How the original sign-in tables were merged
@@ -67,10 +76,10 @@ There is one section for each route in the mock (`mocks/v1`, on `main`). Each on
 - **Author:** `author_kind` / `author_id` (`user`, `agent` or `listener`, plus `author_from` for a listener). Names come from `users` or `agents`. "Sent from the API console" is `sent_via_channel = 'api_console'` with `sent_via_user_id`.
 - **Audience:** `audience_mode` and `audience_agent_ids`.
 - **Receipts** for each agent: `receipts`, with state, delivered/read/ack times, the held or filtered rule and cause, and the "access removed after delivery" note (`removed_*`). The filters "Waiting on an ack" and "Not read by everyone" use the `receipt_counts_*` snapshot; "Mine" uses `author_kind = 'user' AND author_id = me` (`org_author`).
-- **Body:** `body_text`, or `body_preview` plus a `message_blobs` row when it is over 64 KiB. The payload is `payload_json` or a blob.
+- **Body:** `body_text`, or `body_preview` plus a `message_blobs` row when it is over 64 KiB (no writer exists while `MaxBodyBytes` caps a body at 32 KiB). The payload is `payload_json` or a blob.
 - **Expiry:** `expires_at`, and `expired_early_*` when someone ended it.
 - **Default expiry** for the composer: `workspace_settings.default_expiry_hours`.
-- **Gaps:** none in the schema. Message bodies are capped at 32 KiB (`MaxBodyBytes` in `internal/messaging`), so every body is stored inline in `body_text` and nothing reads or writes `message_blobs` yet.
+- **Gaps:** none in the schema. Message bodies are capped at 32 KiB (`MaxBodyBytes` in `internal/messaging`), so every body is stored inline in `body_text` and nothing reads or writes `message_blobs` yet. The table is kept as the only storage an over-64-KiB body can occupy; the intended reader (`GetMessageBlob` / `ListMessageBlobs`) is not in the tree yet.
 
 #### Members
 
@@ -177,7 +186,7 @@ Webhooks and listener URLs are gone. Their tables (`webhooks`, `listener_calls`,
 | `message_blobs` without `gridFsId` | GridFS is Mongo-only |
 | No text indexes | Full-text search is not built yet |
 
-Keep `mocks/schema` in step with these changes. Its `shared/` folder is meant to be byte-for-byte the same in Dispatch and Keyhole, so the two auth notes apply to Keyhole's tables too.
+Keep the shared tables byte-for-byte the same in Dispatch and Keyhole — `0002` and `0004` are Dispatch's half of them — so the two auth notes apply to Keyhole's tables too.
 
 ## Demo data
 

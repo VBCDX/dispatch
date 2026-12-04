@@ -15,9 +15,28 @@ import (
 //go:embed migrations/*.sql
 var migrationFS embed.FS
 
-// migrationLockID is the Postgres advisory lock that serialises migrations
-// when several Dispatch instances start at once.
-const migrationLockID = 0x646973706174 // "dispat"
+// migrationLockClass is the Postgres advisory lock class that serialises
+// migrations when several Dispatch instances start at once. The second key is
+// the schema the connection is in, so processes migrating one schema still
+// wait for each other, and two schemas in one database do not: the test suite
+// builds a schema per test, and a database-wide lock made every test wait for
+// every other test's migrations (measured on 2026-11-24: 12 schemas took 10.5
+// times one schema's time, one at a time).
+const migrationLockClass = 0x64697370 // "disp"
+
+// migrationLockScope is the schema's half of that key, computed by the server
+// so it matches whatever search_path the connection resolved. md5's first 32
+// bits rather than hashtext: md5 is documented and its output is stable across
+// releases, and a collision only makes two schemas share a lock.
+const migrationLockScope = `('x' || substr(md5(coalesce(current_schema(), current_database())), 1, 8))::bit(32)::int`
+
+const (
+	migrationLockSQL   = `SELECT pg_try_advisory_lock($1::int4, ` + migrationLockScope + `)`
+	migrationUnlockSQL = `SELECT pg_advisory_unlock($1::int4, ` + migrationLockScope + `)`
+	// migrationLockPoll is how often a migration asks for the lock again
+	// while another migration holds it.
+	migrationLockPoll = 50 * time.Millisecond
+)
 
 type migration struct {
 	version int
@@ -83,10 +102,10 @@ func (s *Store) migrateTo(ctx context.Context, max int) error {
 	defer conn.Close()
 
 	if s.dialect == Postgres {
-		if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", migrationLockID); err != nil {
-			return fmt.Errorf("store: migration lock: %w", err)
+		if err := s.lockMigrations(ctx, conn); err != nil {
+			return err
 		}
-		defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", migrationLockID)
+		defer conn.ExecContext(context.WithoutCancel(ctx), migrationUnlockSQL, migrationLockClass)
 	}
 
 	if _, err := conn.ExecContext(ctx,
@@ -124,6 +143,43 @@ func (s *Store) migrateTo(ctx context.Context, max int) error {
 		}
 	}
 	return nil
+}
+
+type lockAttemptKey struct{}
+
+// notifyLockAttempt, used only by tests, receives the ctx of an opener that
+// has just failed to take the migration lock. Nil in production: no caller
+// sets it, and the lookup is one context value read (a walk up the parent
+// chain, no allocation) on a contended path only.
+func notifyLockAttempt(ctx context.Context) {
+	if f, ok := ctx.Value(lockAttemptKey{}).(func()); ok && f != nil {
+		f()
+	}
+}
+
+// lockMigrations takes the migration lock for the schema conn resolves to,
+// waiting until it is free or ctx ends.
+//
+// pg_try_advisory_lock in a loop, not pg_advisory_lock: a blocking call whose
+// context is cancelled can leave the session holding a lock it never reported
+// taking, and the pool would then carry that lock into every later migration
+// of that schema. Here a lock is only ever held once an attempt returned true.
+func (s *Store) lockMigrations(ctx context.Context, conn *sql.Conn) error {
+	for {
+		var got bool
+		if err := conn.QueryRowContext(ctx, migrationLockSQL, migrationLockClass).Scan(&got); err != nil {
+			return fmt.Errorf("store: migration lock: %w", err)
+		}
+		if got {
+			return nil
+		}
+		notifyLockAttempt(ctx)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("store: migration lock: another process is migrating this schema: %w", ctx.Err())
+		case <-time.After(migrationLockPoll):
+		}
+	}
 }
 
 // jsonbType matches the jsonb column type in migrations. Postgres keeps it;

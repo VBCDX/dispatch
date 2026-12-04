@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VBCDX/dispatch/internal/store"
 )
@@ -44,10 +45,27 @@ func Run(t *testing.T, fn func(t *testing.T, b Backend)) {
 	}
 }
 
+// setupWait bounds one setup step of a test: creating its schema, or opening
+// and migrating its store. A loaded runner makes these slow; a step that really
+// hangs must fail as the test that called it, with the reason, rather than at
+// the package deadline, which throws away every other test's result (2026-11-24:
+// internal/server's last test was inside its store open when the 10-minute
+// package timeout hit).
+const setupWait = 2 * time.Minute
+
+// setupCtx is the context for one setup step, bounded by setupWait and by the
+// test itself: t.Context() is cancelled when the test ends, so a step that
+// outlives it stops too.
+func setupCtx(t testing.TB) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(t.Context(), setupWait)
+}
+
 // Open returns an open, migrated store for b, closed when the test ends.
 func Open(t testing.TB, b Backend) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), b.URL)
+	ctx, cancel := setupCtx(t)
+	defer cancel()
+	st, err := store.Open(ctx, b.URL)
 	if err != nil {
 		t.Fatalf("open %s: %v", b.Name, err)
 	}
@@ -65,7 +83,9 @@ func freshSchema(t testing.TB, base string) string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec("CREATE SCHEMA " + schema); err != nil {
+	ctx, cancel := setupCtx(t)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatalf("create test schema: %v", err)
 	}
 	t.Cleanup(func() {
@@ -74,7 +94,11 @@ func freshSchema(t testing.TB, base string) string {
 			return
 		}
 		defer db.Close()
-		_, _ = db.Exec("DROP SCHEMA " + schema + " CASCADE")
+		// t.Context() is already cancelled when cleanups run, so this bound is
+		// the only one: a drop that hangs must not hold the package open.
+		ctx, cancel := context.WithTimeout(context.Background(), setupWait)
+		defer cancel()
+		_, _ = db.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE")
 	})
 	dsn, err := testDSN(base, schema)
 	if err != nil {

@@ -97,7 +97,7 @@ var (
 // deliveries in this workspace, oldest first, and the cursor for the next
 // call. state is pending (the default), acked or failed.
 func (l *link) deliveries(w http.ResponseWriter, r *http.Request) {
-	c, ok := l.auth(w, r, opDeliveries)
+	c, ok := l.authMember(w, r, opDeliveries)
 	if !ok {
 		return
 	}
@@ -129,7 +129,7 @@ var errNoDelivery = linkErr{http.StatusNotFound, "not_found", 8, "", "no such de
 // push; a body is not read): the caller acks its own delivery. Acking
 // twice is no change.
 func (l *link) ack(w http.ResponseWriter, r *http.Request) {
-	c, ok := l.auth(w, r, opAck)
+	c, ok := l.authMember(w, r, opAck)
 	if !ok {
 		return
 	}

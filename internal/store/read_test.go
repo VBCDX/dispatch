@@ -491,7 +491,7 @@ func TestReadAudit(t *testing.T) {
 		}
 		check(t, json.Unmarshal(blocked[0].Detail, &detail))
 		eq(t, "ev_2 detail kind", detail.Kind, "access")
-		eq(t, "ev_2 link", blocked[0].LinkTo, "/workspaces/wks_rel/access")
+		eq(t, "ev_2 link", blocked[0].LinkTo, "/workspaces/ws_rel/access")
 
 		sbx, err := st.ListAuditEvents(ctx, "org_acme", store.AuditFilter{WorkspaceID: "ws_sbx"})
 		check(t, err)

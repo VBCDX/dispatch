@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -14,31 +13,6 @@ import (
 // starts from. These tests keep install-specific defaults out of
 // .env.example, and keep docker-compose.yml passing through every setting
 // load reads. (envexample_test.go checks .env.example lists them all.)
-
-// readVars returns every environment variable load reads, with sign-in set
-// to both so the OIDC settings are read too.
-func readVars(t *testing.T) []string {
-	t.Helper()
-	seen := map[string]bool{}
-	_, _ = load(func(k string) string {
-		seen[k] = true
-		if k == "AUTH_MODE" {
-			return "both"
-		}
-		return ""
-	})
-	var out []string
-	for k := range seen {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	if len(out) < 20 {
-		t.Fatalf("load read only %d variables (%v); the recorder is broken", len(out), out)
-	}
-	return out
-}
-
-var envLine = regexp.MustCompile(`^([A-Z][A-Z0-9_]*)=(.*)$`)
 
 // envExample returns the KEY=value assignments in the repository's
 // .env.example, in file order.
@@ -64,6 +38,8 @@ func envExample(t *testing.T) map[string]string {
 	}
 	return out
 }
+
+var envLine = regexp.MustCompile(`^([A-Z][A-Z0-9_]*)=(.*)$`)
 
 // A value in .env.example is copied into every new install's .env, so it
 // must not point at anyone's real service: everything is blank except the
@@ -96,23 +72,33 @@ func TestEnvExampleHasNoInstallDefaults(t *testing.T) {
 // except the ones it fixes on purpose: the bundled Postgres URL, and the
 // listen address and data paths the image sets to match the port mapping and
 // the /data volume.
+//
+// It reads the parsed file's environment map, not the text: indentation and
+// quoting are the author's business, the assignment is the contract.
 func TestComposePassesEveryVariable(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "docker-compose.yml"))
-	if err != nil {
-		t.Fatal(err)
+	compose := readCompose(t)
+	dispatch, ok := compose.Services["dispatch"]
+	if !ok {
+		t.Fatal("docker-compose.yml has no dispatch service")
 	}
-	compose := string(raw)
-	passthrough := func(k string) bool { return strings.Contains(compose, "      "+k+": ${"+k+":-") }
+	if got := composeEnvString(dispatch.Environment["DATABASE_URL"]); !strings.HasPrefix(got, "postgres://") {
+		t.Errorf("docker-compose.yml no longer sets DATABASE_URL to the bundled Postgres (got %q)", got)
+	}
 	fixed := map[string]bool{"DATABASE_URL": true, "LISTEN_ADDR": true, "DATA_DIR": true, "NATS_STORE_DIR": true}
-	if !strings.Contains(compose, "      DATABASE_URL: postgres://") {
-		t.Error("docker-compose.yml no longer sets DATABASE_URL to the bundled Postgres")
-	}
-	for _, k := range readVars(t) {
+	for _, k := range envKeys(t) {
+		passes := composePassesThrough(dispatch.Environment[k], k)
 		switch {
-		case fixed[k] && passthrough(k):
+		case fixed[k] && passes:
 			t.Errorf("docker-compose.yml passes %s through from .env; the image fixes it", k)
-		case !fixed[k] && !passthrough(k):
-			t.Errorf("docker-compose.yml does not pass %s through (want `%s: ${%s:-...}`)", k, k, k)
+		case !fixed[k] && !passes:
+			t.Errorf("docker-compose.yml does not pass %s through (want `${%s:-...}`)", k, k)
 		}
 	}
+}
+
+// composePassesThrough reports whether v passes key through from the host
+// environment: `${KEY:-default}` or `${KEY}`.
+func composePassesThrough(v any, key string) bool {
+	s := composeEnvString(v)
+	return s == "${"+key+"}" || strings.HasPrefix(s, "${"+key+":-")
 }

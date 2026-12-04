@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -193,7 +194,7 @@ func TestLinkRefusals(t *testing.T) {
 			rule string
 		}{
 			"no assertion":   {nil, http.StatusUnauthorized, "assertion"},
-			"an agent":       {edit(func(c *vbcdx.Claims) { c.Kind = "agent" }), http.StatusForbidden, "kind"},
+			"another kind":   {edit(func(c *vbcdx.Claims) { c.Kind = "listener" }), http.StatusForbidden, "kind"},
 			"no org":         {edit(func(c *vbcdx.Claims) { c.Org = nil }), http.StatusForbidden, "scope"},
 			"no workspace":   {edit(func(c *vbcdx.Claims) { c.Ws = nil }), http.StatusForbidden, "scope"},
 			"an empty ws id": {edit(func(c *vbcdx.Claims) { c.Ws.ID = "" }), http.StatusForbidden, "scope"},
@@ -209,8 +210,12 @@ func TestLinkRefusals(t *testing.T) {
 				}
 			}
 		}
+		// An unknown kind is refused on the write path too, by the gate
+		// authMember shares with the reads: the table's "another kind" row
+		// above covers this path and the read, so nothing here is agent-only.
+
 		// Nothing above created a row or a message for a refused caller.
-		for _, ws := range []string{"ws_new", relWS} {
+		for _, ws := range []string{cpWS, "ws_new", relWS} {
 			got, err := l.h.srv.hub.History(context.Background(), ws, 0, 200)
 			if err != nil || len(got) != 0 {
 				t.Fatalf("%s: a refused send reached the stream: %v %v", ws, got, err)
@@ -258,6 +263,213 @@ func TestLinkRefusals(t *testing.T) {
 		}
 		if code, _ := l.call(t, "GET", LinkPrefix+"/orgs/a/agents", &c, nil); code != http.StatusNotFound {
 			t.Errorf("unknown route: %d", code)
+		}
+	})
+}
+
+// An agent's read boundary: its own workspace's messages, its own delivery and
+// an ack, only when the control plane gave it a workspace role there. The
+// refusals are the ones a person gets from the same authorize: no role is
+// `membership`, an unlinked workspace is `linked`. An agent's send is
+// TestLinkAgentSend, which carries the same two refusals.
+func TestLinkAgentReadBoundary(t *testing.T) {
+	t.Parallel()
+	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
+		l := newLinkT(t, b)
+		agent := func() vbcdx.Claims {
+			return vbcdx.Claims{
+				Sub: "ag_builder", Kind: "agent",
+				Org: &vbcdx.Scope{ID: cpOrg},
+				Ws:  &vbcdx.Scope{ID: cpWS, Role: vbcdxtest.Role("member")},
+			}
+		}
+		deliveries := func(ws string) string { return LinkPrefix + "/orgs/" + cpOrg + "/workspaces/" + ws + "/deliveries" }
+		// The three reads, on ws, as the caller's claims say.
+		reads := func(ws string) []struct{ method, path string } {
+			return []struct{ method, path string }{
+				{"GET", msgsPath(cpOrg, ws)},
+				{"GET", deliveries(ws)},
+				{"POST", deliveries(ws) + "/dlv_x/ack"},
+			}
+		}
+
+		// Two workspaces with one workspace-wide message each, and a message in
+		// the agent's workspace addressed to the agent.
+		user := member()
+		elsewhere := member()
+		elsewhere.Ws = &vbcdx.Scope{ID: "ws_cpother", Role: vbcdxtest.Role("member")}
+		send := func(ws string, c *vbcdx.Claims, body any) {
+			t.Helper()
+			if code, out := l.call(t, "POST", msgsPath(cpOrg, ws), c, body); code != http.StatusCreated {
+				t.Fatalf("send to %s: %d %v", ws, code, out)
+			}
+		}
+		send(cpWS, &user, map[string]any{"body": "ours"})
+		send(cpWS, &user, map[string]any{"body": "for the agent",
+			"to": []map[string]string{{"kind": "agent", "id": "ag_builder"}}})
+		send("ws_cpother", &elsewhere, map[string]any{"body": "theirs"})
+
+		t.Run("own workspace, not another", func(t *testing.T) {
+			c := agent()
+			code, out := l.call(t, "GET", msgsPath(cpOrg, cpWS), &c, nil)
+			if code != http.StatusOK || !slices.Equal(linkItems(t, out), []string{"ours", "for the agent"}) {
+				t.Fatalf("messages: %d %v", code, out)
+			}
+			// The other workspace is one it also has a role in; its stream is
+			// that workspace's, and this claim never widens it.
+			other := agent()
+			other.Ws = &vbcdx.Scope{ID: "ws_cpother", Role: vbcdxtest.Role("member")}
+			code, out = l.call(t, "GET", msgsPath(cpOrg, "ws_cpother"), &other, nil)
+			if code != http.StatusOK || !slices.Equal(linkItems(t, out), []string{"theirs"}) {
+				t.Fatalf("the other workspace: %d %v", code, out)
+			}
+			// Its own pending delivery, then the ack.
+			var items []any
+			deadline := time.Now().Add(wsEventWait)
+			for {
+				code, out = l.call(t, "GET", deliveries(cpWS), &c, nil)
+				if code != http.StatusOK {
+					t.Fatalf("deliveries: %d %v", code, out)
+				}
+				items = data(out)["items"].([]any)
+				if len(items) == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("deliveries: %d %v", len(items), out)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			it := items[0].(map[string]any)
+			if it["state"] != "pending" {
+				t.Fatalf("delivery %v", it)
+			}
+			code, out = l.call(t, "POST", deliveries(cpWS)+"/"+it["delivery_id"].(string)+"/ack", &c, nil)
+			if code != http.StatusOK || out["changed"] != true || data(out)["delivery"].(map[string]any)["state"] != "acked" {
+				t.Fatalf("ack: %d %v", code, out)
+			}
+		})
+
+		t.Run("no workspace role", func(t *testing.T) {
+			c := agent()
+			c.Ws.Role = nil
+			for _, p := range reads(cpWS) {
+				code, out := l.call(t, p.method, p.path, &c, nil)
+				if code != http.StatusForbidden || rule(out) != "membership" {
+					t.Fatalf("%s %s: %d %v", p.method, p.path, code, out)
+				}
+			}
+		})
+
+		t.Run("unlinked workspace", func(t *testing.T) {
+			c := agent()
+			c.Ws.ID = relWS
+			for _, p := range reads(relWS) {
+				code, out := l.call(t, p.method, p.path, &c, nil)
+				if code != http.StatusForbidden || rule(out) != "linked" {
+					t.Fatalf("%s %s: %d %v", p.method, p.path, code, out)
+				}
+			}
+		})
+
+	})
+}
+
+// An agent sends into a workspace as itself: the author is the assertion's
+// agent, not a user, and the row lands on the same stream the person reads.
+// The membership check is the one the person path uses - the same authorize -
+// so the refusals are its two, `membership` for no workspace role and `linked`
+// for a workspace the control plane has not linked; an unknown kind is still
+// `kind`, because the send gate admits agents, not everything.
+func TestLinkAgentSend(t *testing.T) {
+	t.Parallel()
+	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
+		l := newLinkT(t, b)
+		agent := func() vbcdx.Claims {
+			return vbcdx.Claims{
+				Sub: "ag_builder", Kind: "agent",
+				Org: &vbcdx.Scope{ID: cpOrg},
+				Ws:  &vbcdx.Scope{ID: cpWS, Role: vbcdxtest.Role("member")},
+			}
+		}
+
+		t.Run("member posts as itself", func(t *testing.T) {
+			c := agent()
+			code, out := l.call(t, "POST", msgsPath(cpOrg, cpWS), &c, map[string]any{"body": "the build is green"})
+			if code != http.StatusCreated {
+				t.Fatalf("an agent send: %d %v", code, out)
+			}
+			m, _ := data(out)["message"].(map[string]any)
+			author, _ := m["author"].(map[string]any)
+			if author["kind"] != "agent" || author["id"] != "ag_builder" || author["label"] != "ag_builder" {
+				t.Fatalf("author: %v", author)
+			}
+			// The person's read is the agent's row: one workspace stream, and
+			// the label never turns the agent into a human.
+			user := member()
+			if code, out := l.call(t, "GET", msgsPath(cpOrg, cpWS), &user, nil); code != http.StatusOK ||
+				!slices.Equal(linkItems(t, out), []string{"the build is green"}) {
+				t.Fatalf("the person's read: %d %v", code, out)
+			}
+		})
+
+		refusals := []struct {
+			name string
+			edit func(*vbcdx.Claims)
+			want string
+		}{
+			{"no workspace role", func(c *vbcdx.Claims) { c.Ws.Role = nil }, "membership"},
+			{"unlinked workspace", func(c *vbcdx.Claims) { c.Ws.ID = relWS }, "linked"},
+			{"another kind", func(c *vbcdx.Claims) { c.Kind = "listener" }, "kind"},
+		}
+		for _, tc := range refusals {
+			t.Run(tc.name, func(t *testing.T) {
+				c := agent()
+				tc.edit(&c)
+				code, out := l.call(t, "POST", msgsPath(cpOrg, cpWS), &c, map[string]any{"body": "refused"})
+				if code != http.StatusForbidden || rule(out) != tc.want {
+					t.Fatalf("%s: %d %v", tc.name, code, out)
+				}
+			})
+		}
+
+		// A call with no assertion is still unauthenticated, and none of the
+		// refusals left a row.
+		if code, out := l.call(t, "GET", msgsPath(cpOrg, cpWS), nil, nil); code != http.StatusUnauthorized {
+			t.Fatalf("no assertion: %d %v", code, out)
+		}
+		c := agent()
+		code, out := l.call(t, "GET", msgsPath(cpOrg, cpWS), &c, nil)
+		if code != http.StatusOK || !slices.Equal(linkItems(t, out), []string{"the build is green"}) {
+			t.Fatalf("after the refusals: %d %v", code, out)
+		}
+	})
+}
+
+// The org delivery pointer is the control plane's own operation, not an
+// agent's: an agent is refused on both routes with `kind`. This is the guard
+// that fails if the send gate is widened in verify, which every org-scoped
+// route shares, instead of on the workspace routes.
+func TestLinkDeliveryPointerStaysUsersOnly(t *testing.T) {
+	t.Parallel()
+	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
+		l := newLinkT(t, b)
+		base := LinkPrefix + "/orgs/" + cpOrg + "/delivery"
+		// Every org role an agent could be given, including one a bug might
+		// hand it: the pointer is refused on kind before the admin check, so
+		// even an "Owner" claim never reaches it.
+		for _, role := range []*string{nil, vbcdxtest.Role("agent"), vbcdxtest.Role("Owner")} {
+			c := vbcdx.Claims{
+				Sub: "ag_builder", Kind: "agent",
+				Org: &vbcdx.Scope{ID: cpOrg, Role: role},
+				Ws:  &vbcdx.Scope{ID: cpWS, Role: vbcdxtest.Role("member")},
+			}
+			if code, out := l.call(t, "GET", base, &c, nil); code != http.StatusForbidden || rule(out) != "kind" {
+				t.Fatalf("agent GET delivery (org role %v): %d %v", role, code, out)
+			}
+			if code, out := l.call(t, "PUT", base, &c, map[string]any{"delivery": "pull"}); code != http.StatusForbidden || rule(out) != "kind" {
+				t.Fatalf("agent PUT delivery (org role %v): %d %v", role, code, out)
+			}
 		}
 	})
 }

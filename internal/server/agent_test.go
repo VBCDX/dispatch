@@ -589,8 +589,13 @@ func TestReplacedSocketGetsItsCloseCodeMidWrite(t *testing.T) {
 				got++
 			}
 		}
-		if want := sent - queued; got != want {
-			t.Errorf("the replaced socket got %d messages, want %d: %d sent, %d still queued at the replace", got, want, sent, queued)
+		// One frame may be in flight when the replace lands: writeLoop writes
+		// a frame it has already taken from the queue, and that write runs on
+		// its own context so the close code can still reach the agent (see
+		// writeLoop). stallWrites proved a write was blocked before the
+		// replace, so the count is the queue's frames plus that one at most.
+		if want := sent - queued; got < want || got > want+1 {
+			t.Errorf("the replaced socket got %d messages, want %d or %d: %d sent, %d still queued at the replace (the in-flight write may complete)", got, want, want+1, sent, queued)
 		}
 	})
 }

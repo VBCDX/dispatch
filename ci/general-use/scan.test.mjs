@@ -11,9 +11,9 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CI_VARIABLES as SCAN_CI_VARIABLES, ASSEMBLED, CLASSES, FIRST_PARTY, NEGATIVE, REQUIRED, SECRET_SHAPES, ScanError, assembles, classesOf, git as scannerGit, isTestPath, lineHash, parseAllow, parseFirstParty, scanRepo, scanText, selfTest, shapesOf, withoutSquashSuffix } from "./scan.mjs";
+import { CI_VARIABLES as SCAN_CI_VARIABLES, ASSEMBLED, ASSEMBLED_EXEMPT, CLASSES, FIRST_PARTY, NEGATIVE, REQUIRED, SECRET_SHAPES, ScanError, assembles, classesOf, git as scannerGit, isTestPath, lineHash, parseAllow, parseFirstParty, scanRepo, scanText, selfTest, shapesOf, withoutSquashSuffix } from "./scan.mjs";
 import * as scanner from "./scan.mjs";
-import { CANONICAL_REPOSITORY, CANONICAL_URL, CI_VARIABLES, LOCAL, SHARED, SourceError, parseSource, verifyDir } from "./verify-dir.mjs";
+import { CANONICAL_REPOSITORY, CI_VARIABLES, LEGACY_URL, LOCAL, SHARED, SourceError, parseSource, verifyDir } from "./verify-dir.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCAN = join(HERE, "scan.mjs");
@@ -1631,16 +1631,28 @@ test("assembled: strings the line does not join, and joins that spell no name, a
   assert.equal(assembles(`const n = ${Q(NAME)} + "s";`), false);
 });
 
-test("assembled: the scan reports it outside the gate's own directory, and one line can be allowed", () => {
+test("assembled: the scan reports it everywhere but the gate's five shared files, and one line can be allowed", () => {
   const line = JOINS[0][1];
-  const files = { ...CLEAN, "src/n.js": `${line}\n`, "test/n.test.js": `// clean\n${line}\n`, "ci/general-use/notes.mjs": `${line}\n`, "docs/n.md": `${NOT_JOINED[0][1]}\n` };
+  const files = {
+    ...CLEAN, "src/n.js": `${line}\n`, "test/n.test.js": `// clean\n${line}\n`, "docs/n.md": `${NOT_JOINED[0][1]}\n`,
+    // In the gate's directory: a new file, a name that only starts like a shared one, and a
+    // shared file's name one directory down are read; a shared file itself is not.
+    "ci/general-use/notes.mjs": `${line}\n`, "ci/general-use/scan.mjs.orig": `${line}\n`, "ci/general-use/sub/scan.mjs": `${line}\n`,
+    "ci/general-use/scan.test.mjs": `${line}\n`,
+  };
   const r = cli(repo(files), "--tree-only");
   assert.equal(r.rc, 1, r.all);
-  assert.deepEqual(hitLines(r.out).sort(), [`src/n.js:1 [${ASSEMBLED}]`, `test/n.test.js:2 [${ASSEMBLED}]`]);
+  assert.deepEqual(hitLines(r.out).sort(), [
+    `ci/general-use/notes.mjs:1 [${ASSEMBLED}]`, `ci/general-use/scan.mjs.orig:1 [${ASSEMBLED}]`, `ci/general-use/sub/scan.mjs:1 [${ASSEMBLED}]`,
+    `src/n.js:1 [${ASSEMBLED}]`, `test/n.test.js:2 [${ASSEMBLED}]`,
+  ]);
   assert.equal(r.all.includes(HEAD_PIECE + TAIL_PIECE), false);
   const allow = `test/n.test.js\t${ASSEMBLED}\t${lineHash(line)}\tA test that asserts the product refuses this word, put together so the file holds no literal.\n`;
   const allowed = cli(repo(files, { allow }), "--tree-only");
-  assert.deepEqual(hitLines(allowed.out), [`src/n.js:1 [${ASSEMBLED}]`]);
+  assert.deepEqual(hitLines(allowed.out).sort(), [
+    `ci/general-use/notes.mjs:1 [${ASSEMBLED}]`, `ci/general-use/scan.mjs.orig:1 [${ASSEMBLED}]`, `ci/general-use/sub/scan.mjs:1 [${ASSEMBLED}]`,
+    `src/n.js:1 [${ASSEMBLED}]`,
+  ]);
   assert.deepEqual(parseAllow(allow).errors, []);
   // A file with a NUL byte is not read for joins: its bytes are scanned for the names themselves.
   const binary = repo({ ...CLEAN, "data.bin": Buffer.concat([Buffer.from([0]), Buffer.from(`${line}\n`)]) });
@@ -1688,7 +1700,7 @@ test("the directory is refused when a file is missing, changed, unlisted, or a l
 
 const COMMIT = `${"0123456789abcdef".repeat(2)}01234567`;
 const TAG = "v0.2.14";
-const HEAD_OF_SOURCE = `${CANONICAL_URL}\n${TAG}\n${COMMIT}\n`;
+const HEAD_OF_SOURCE = `${CANONICAL_REPOSITORY}\n${TAG}\n${COMMIT}\n`;
 const sumsOf = (d) => readFileSync(join(d, "SHA256SUMS"), "utf8");
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 /** The directory as another repository carries it: SOURCE names the owning repository, the tag and its commit, and records its list. */
@@ -1707,16 +1719,26 @@ test("the CI variables are one list: the scanner's and the directory check's are
   assert.deepEqual(CI_VARIABLES, ["CI", "GITHUB_ACTIONS", "FORGEJO_ACTIONS", "GITEA_ACTIONS"]);
 });
 
-test("a copy in another repository is bound to its source: the owning repository's URL, a tag, its commit, and the recorded list", () => {
-  assert.equal(CANONICAL_URL, "https://github.com/VBCDX/vbcdx.git");
+test("the assembled exemption is the pinned set: the scanner's list is verify-dir's SHARED, by full path", () => {
+  assert.deepEqual([...ASSEMBLED_EXEMPT].sort(), SHARED.map((name) => `ci/general-use/${name}`).sort());
+  assert.equal(Object.isFrozen(ASSEMBLED_EXEMPT), true);
+});
+
+const LEGACY_NOTE = `general-use: note: SOURCE names its source by the earlier URL; write its first line as ${CANONICAL_REPOSITORY}\n`;
+
+test("a copy in another repository is bound to its source: the owning repository's name, a tag, its commit, and the recorded list", () => {
+  assert.equal(CANONICAL_REPOSITORY, "VBCDX/vbcdx");
+  assert.equal(LEGACY_URL, "https://github.com/VBCDX/vbcdx.git");
   const ok = vendoredCopy();
   assert.deepEqual(checkDir(ok), []);
-  assert.equal(verifyCli(ok).rc, 0);
-  assert.deepEqual(parseSource(`${HEAD_OF_SOURCE}\nlist\n`), { canonical: false, url: CANONICAL_URL, tag: TAG, commit: COMMIT, sums: "list\n" });
+  const okRun = verifyCli(ok);
+  assert.equal(okRun.rc, 0, okRun.all);
+  assert.equal(okRun.err, "", "the name needs no note");
+  assert.deepEqual(parseSource(`${HEAD_OF_SOURCE}\nlist\n`), { canonical: false, origin: CANONICAL_REPOSITORY, tag: TAG, commit: COMMIT, sums: "list\n" });
   assert.deepEqual(parseSource("canonical\n"), { canonical: true });
   for (const tag of ["v0.0.0", "v1.2.3", "v10.20.30", "v1.2.3-rc.1", "v1.2.3-0", "v1.2.3-alpha-1.x"]) {
     const d = copyOfDir();
-    writeFileSync(join(d, "SOURCE"), `${CANONICAL_URL}\n${tag}\n${COMMIT}\n\n${sumsOf(d)}`);
+    writeFileSync(join(d, "SOURCE"), `${CANONICAL_REPOSITORY}\n${tag}\n${COMMIT}\n\n${sumsOf(d)}`);
     assert.deepEqual(checkDir(d), [], tag);
   }
 
@@ -1750,32 +1772,53 @@ test("a copy in another repository is bound to its source: the owning repository
   });
 });
 
-test("a copy that names another source than the owning repository's URL is refused: the match is exact", () => {
-  const others = [
-    "https://github.com/someone/vbcdx.git", `${CANONICAL_URL}/`, CANONICAL_URL.replace(/\.git$/, ""), CANONICAL_URL.toLowerCase(), CANONICAL_URL.toUpperCase(),
-    CANONICAL_URL.replace("https:", "http:"), `git+${CANONICAL_URL}`, `${CANONICAL_URL} `, ` ${CANONICAL_URL}`, `${CANONICAL_URL}#main`, "git@github.com:VBCDX/vbcdx.git", "canonical",
+test("a copy that names another source than the owning repository is refused: the match is exact, and the earlier URL passes only exactly, with a note", () => {
+  // Other spellings of the name: another case, a slash, a suffix, a space, another owner or
+  // repository, a host in front (our own forge's, built from pieces, and another).
+  const names = [
+    CANONICAL_REPOSITORY.toLowerCase(), CANONICAL_REPOSITORY.toUpperCase(), `${CANONICAL_REPOSITORY}/`, `/${CANONICAL_REPOSITORY}`, `${CANONICAL_REPOSITORY}.git`,
+    ` ${CANONICAL_REPOSITORY}`, `${CANONICAL_REPOSITORY} `, `${CANONICAL_REPOSITORY}-core`, "someone/vbcdx", "VBCDX",
+    j("https://git.", "tam", "tam.co/", CANONICAL_REPOSITORY, ".git"), `https://github.com/${CANONICAL_REPOSITORY}`,
   ];
-  others.forEach((url, i) => {
-    assert.notEqual(url, CANONICAL_URL, `url ${i + 1}`);
+  // Other spellings of the earlier URL: each is refused; only the URL itself is read.
+  const urls = [
+    "https://github.com/someone/vbcdx.git", `${LEGACY_URL}/`, LEGACY_URL.replace(/\.git$/, ""), LEGACY_URL.toLowerCase(), LEGACY_URL.toUpperCase(),
+    LEGACY_URL.replace("https:", "http:"), `git+${LEGACY_URL}`, `${LEGACY_URL} `, ` ${LEGACY_URL}`, `${LEGACY_URL}#main`, "git@github.com:VBCDX/vbcdx.git", "canonical",
+  ];
+  [...names, ...urls].forEach((origin, i) => {
+    assert.notEqual(origin, CANONICAL_REPOSITORY, `origin ${i + 1}`);
+    assert.notEqual(origin, LEGACY_URL, `origin ${i + 1}`);
     const d = copyOfDir();
-    writeFileSync(join(d, "SOURCE"), `${url}\n${TAG}\n${COMMIT}\n\n${sumsOf(d)}`);
-    assert.deepEqual(checkDir(d), [`SOURCE names another source than ${CANONICAL_URL}`], `url ${i + 1}`);
+    writeFileSync(join(d, "SOURCE"), `${origin}\n${TAG}\n${COMMIT}\n\n${sumsOf(d)}`);
+    assert.deepEqual(checkDir(d), [`SOURCE names another source than ${CANONICAL_REPOSITORY}`], `origin ${i + 1}`);
     const r = verifyCli(d);
-    assert.equal(r.rc, 1, `url ${i + 1}`);
+    assert.equal(r.rc, 1, `origin ${i + 1}`);
     assert.match(r.out, /^general-use: ci\/general-use is REFUSED\n$/);
-    // The line read from the file is not printed: only the URL this check knows.
-    assert.equal(r.err, `general-use: SOURCE names another source than ${CANONICAL_URL}\n`);
+    // The line read from the file is not printed: only the name this check knows.
+    assert.equal(r.err, `general-use: SOURCE names another source than ${CANONICAL_REPOSITORY}\n`);
   });
+  // The earlier URL itself, exactly: the pinned copy, with one note, and still bound to its record.
+  const legacy = copyOfDir();
+  writeFileSync(join(legacy, "SOURCE"), `${LEGACY_URL}\n${TAG}\n${COMMIT}\n\n${sumsOf(legacy)}`);
+  assert.deepEqual(checkDir(legacy), []);
+  const lr = verifyCli(legacy);
+  assert.equal(lr.rc, 0, lr.all);
+  assert.equal(lr.out, "general-use: ci/general-use is the pinned copy\n");
+  assert.equal(lr.err, LEGACY_NOTE);
+  const legacyWrongRecord = copyOfDir();
+  writeFileSync(join(legacyWrongRecord, "SOURCE"), `${LEGACY_URL}\n${TAG}\n${COMMIT}\n`);
+  assert.deepEqual(checkDir(legacyWrongRecord), ["SHA256SUMS is not the list SOURCE records for its commit"]);
+  assert.equal(verifyCli(legacyWrongRecord).rc, 1);
   // Another source and another list: both are said.
   const d = copyOfDir();
   writeFileSync(join(d, "SOURCE"), `https://example.invalid/x.git\n${TAG}\n${COMMIT}\n`);
-  assert.deepEqual(checkDir(d), [`SOURCE names another source than ${CANONICAL_URL}`, "SHA256SUMS is not the list SOURCE records for its commit"]);
+  assert.deepEqual(checkDir(d), [`SOURCE names another source than ${CANONICAL_REPOSITORY}`, "SHA256SUMS is not the list SOURCE records for its commit"]);
 });
 
 test("a commit pin names its own commit: `vX.Y.Z-commit.<40-hex>` passes only with the commit line's id, in full", () => {
   const pinned = (label, commit = COMMIT) => {
     const d = copyOfDir();
-    writeFileSync(join(d, "SOURCE"), `${CANONICAL_URL}\n${label}\n${commit}\n\n${sumsOf(d)}`);
+    writeFileSync(join(d, "SOURCE"), `${CANONICAL_REPOSITORY}\n${label}\n${commit}\n\n${sumsOf(d)}`);
     return d;
   };
   const ok = pinned(`v0.3.2-commit.${COMMIT}`);
@@ -1795,17 +1838,17 @@ test("a commit pin names its own commit: `vX.Y.Z-commit.<40-hex>` passes only wi
 });
 
 test("a SOURCE that is neither form cannot be checked: exit 2, never the pinned copy", () => {
-  const withTag = (tag) => (sums) => `${CANONICAL_URL}\n${tag}\n${COMMIT}\n\n${sums}`;
+  const withTag = (tag) => (sums) => `${CANONICAL_REPOSITORY}\n${tag}\n${COMMIT}\n\n${sums}`;
   const malformed = [
     "latest\n", "canonical", "canonical\n\n", "", (sums) => `canonical\n\n${sums}`,
-    // The earlier form, a commit id first: no URL line, no tag.
-    `${COMMIT}\n`, (sums) => `${COMMIT}\n\n${sums}`, (sums) => `${TAG}\n${COMMIT}\n\n${sums}`, (sums) => `${CANONICAL_URL}\n${COMMIT}\n\n${sums}`,
+    // The earlier form, a commit id first: no first line, no tag.
+    `${COMMIT}\n`, (sums) => `${COMMIT}\n\n${sums}`, (sums) => `${TAG}\n${COMMIT}\n\n${sums}`, (sums) => `${CANONICAL_REPOSITORY}\n${COMMIT}\n\n${sums}`,
     // A tag that is not a release tag of the owning repository's kind.
     ...["0.2.14", "release-1", "v1.2", "v1", "v1.2.3.4", "v01.2.3", "v1.02.3", "v1.2.03", "V1.2.3", "v1.2.3-", "v1.2.3-a..b", "v1.2.3+build", " v1.2.3", "v1.2.3 ", "", "main", "v1.2.x"].map(withTag),
-    // A commit id that is not one, a missing empty line, a line too many, a URL line that is empty.
-    (sums) => `${CANONICAL_URL}\n${TAG}\n${COMMIT.toUpperCase()}\n\n${sums}`, (sums) => `${CANONICAL_URL}\n${TAG}\n${COMMIT.slice(1)}\n\n${sums}`,
-    (sums) => `${CANONICAL_URL}\n${TAG}\n${COMMIT}\n${sums}`, `${CANONICAL_URL}\n${TAG}\n${COMMIT}`, (sums) => `${CANONICAL_URL}\n${TAG}\n${TAG}\n${COMMIT}\n\n${sums}`,
-    (sums) => `\n${TAG}\n${COMMIT}\n\n${sums}`, (sums) => `${CANONICAL_URL}\n\n${TAG}\n${COMMIT}\n\n${sums}`,
+    // A commit id that is not one, a missing empty line, a line too many, a first line that is empty.
+    (sums) => `${CANONICAL_REPOSITORY}\n${TAG}\n${COMMIT.toUpperCase()}\n\n${sums}`, (sums) => `${CANONICAL_REPOSITORY}\n${TAG}\n${COMMIT.slice(1)}\n\n${sums}`,
+    (sums) => `${CANONICAL_REPOSITORY}\n${TAG}\n${COMMIT}\n${sums}`, `${CANONICAL_REPOSITORY}\n${TAG}\n${COMMIT}`, (sums) => `${CANONICAL_REPOSITORY}\n${TAG}\n${TAG}\n${COMMIT}\n\n${sums}`,
+    (sums) => `\n${TAG}\n${COMMIT}\n\n${sums}`, (sums) => `${CANONICAL_REPOSITORY}\n\n${TAG}\n${COMMIT}\n\n${sums}`,
   ];
   malformed.forEach((source, i) => {
     const d = copyOfDir();
@@ -2255,8 +2298,8 @@ test("gate, workflows: this repository's own workflow directories compare equal 
 
 test("gate: the tree's own directory is read by the base branch's verify-dir: a copy cannot change its check and its source together", () => {
   // A copy in another repository: SOURCE names the owning repository, a tag and its commit.
-  const copyOf = (url) => (sums) => `${url}\n${TAG}\n${COMMIT}\n\n${sums}`;
-  const dir = repo({ ...CLEAN, ...gateFiles({ source: copyOf(CANONICAL_URL) }) });
+  const copyOf = (origin) => (sums) => `${origin}\n${TAG}\n${COMMIT}\n\n${sums}`;
+  const dir = repo({ ...CLEAN, ...gateFiles({ source: copyOf(CANONICAL_REPOSITORY) }) });
   const env = { CI: "true", GITHUB_REPOSITORY: "someone/their-tool" };
   git(dir, "checkout", "-q", "-b", "topic");
   commit(dir, { "src/b.js": "export const b = 2;\n" }, "feat: b");
@@ -2265,15 +2308,15 @@ test("gate: the tree's own directory is read by the base branch's verify-dir: a 
 
   // The branch points its copy at a fork: its own verify-dir.mjs is changed to name the fork,
   // SOURCE names it, and the lists are regenerated. By its own check the directory is fine.
-  const FORK = "https://github.com/someone/vbcdx.git";
-  const forked = gateFiles({ source: copyOf(FORK), change: (files) => ({ ...files, "verify-dir.mjs": String(files["verify-dir.mjs"]).replace(`"${CANONICAL_URL}"`, `"${FORK}"`) }) });
+  const FORK = "someone/vbcdx";
+  const forked = gateFiles({ source: copyOf(FORK), change: (files) => ({ ...files, "verify-dir.mjs": String(files["verify-dir.mjs"]).replace(`"${CANONICAL_REPOSITORY}"`, `"${FORK}"`) }) });
   assert.notEqual(String(forked[inGate("verify-dir.mjs")]), readFileSync(join(HERE, "verify-dir.mjs"), "utf8"), "the constant was changed");
   commit(dir, forked, "ci: the gate, from a fork");
   const own = spawnSync(process.execPath, [join(dir, inGate("verify-dir.mjs"))], { encoding: "utf8", env: { ...ENV, ...env } });
   assert.equal(own.status, 0, own.stdout + own.stderr);
   const r = gateFromBaseEnv(env, dir, "main");
   assert.equal(r.rc, 1, r.all);
-  assert.match(r.err, new RegExp(`^general-use: SOURCE names another source than ${CANONICAL_URL.replace(/[./]/g, "\\$&")}$`, "m"));
+  assert.match(r.err, new RegExp(`^general-use: SOURCE names another source than ${CANONICAL_REPOSITORY.replace(/[./]/g, "\\$&")}$`, "m"));
   assert.match(r.out, /^general-use gate: this tree's ci\/general-use is refused by the verify-dir\.mjs of main \([0-9a-f]{12}\)$/m);
   assert.deepEqual(hitLines(r.out), [], "the scans are clean: the directory check is what fails");
 

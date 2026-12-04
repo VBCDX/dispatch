@@ -43,9 +43,14 @@ func linkCmd(args []string, stdout io.Writer) error {
 	return err
 }
 
+// openFile is os.OpenFile, held in a variable so a test can hand writeNew a
+// descriptor whose sync really fails: fsync on a pipe returns EINVAL, but
+// writeNew opens the path itself, so the failing handle has to be injected.
+var openFile = os.OpenFile
+
 // writeNew creates path with mode (refusing an existing file) and syncs it.
 func writeNew(path string, b []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	f, err := openFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}

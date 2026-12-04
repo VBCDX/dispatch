@@ -9,8 +9,16 @@ import (
 	"strings"
 )
 
-// Exit codes. main exits exitCode(err); help and success are 0.
+// Exit codes. main exits exitCode(err); the root help's list is rendered from
+// exitCodeDocs below. exitcodes_test.go parses the exit consts out of this
+// package and requires exitCodeDocs to name exactly those, so a code added
+// here has to be documented before the test passes again.
+//
+// Convention: this block holds exit codes and nothing else, and every const in
+// it is one. The test reads the block's names, so an unrelated const belongs in
+// a block of its own rather than here.
 const (
+	exitSuccess = 0 // help, or a command that finished
 	exitFailure = 1 // a command that ran and failed
 	exitUsage   = 2 // the command line itself is wrong
 )
@@ -73,13 +81,43 @@ var commands = []command{
 	{names: []string{"help", "-h", "-help", "--help"}, synopsis: "help, -h, --help", desc: []string{"print this message"}},
 }
 
-const exitCodesHelp = `exit codes:
-  0  success, or help; for serve, a clean shutdown on SIGINT or SIGTERM
-  1  a command that ran and failed, with the reason on stderr: invalid
-     settings, a failed check or healthcheck, or the server stopping on an error
-  2  a usage error: an unknown command or flag, a missing or extra argument, or
-     a malformed value (an email that isn't one, a password too short)
-`
+// exitCodeDoc documents one exit code in the root help: the first help line
+// starts beside the code, the rest are continuation lines.
+type exitCodeDoc struct {
+	code int
+	doc  []string
+}
+
+// exitCodeDocs is the help's "exit codes:" section, one entry per exit const.
+// TestHelpListsExactlyTheExitCodesTheBinaryUses holds both ends: it reads the
+// exit consts out of the package and requires this slice to name exactly
+// those, and it runs the binary once per documented code, so an entry that no
+// path returns fails too.
+var exitCodeDocs = []exitCodeDoc{
+	{exitSuccess, []string{"success, or help; for serve, a clean shutdown on SIGINT or SIGTERM"}},
+	{exitFailure, []string{
+		"a command that ran and failed, with the reason on stderr: invalid",
+		"settings, a failed check or healthcheck, or the server stopping on an error",
+	}},
+	{exitUsage, []string{
+		"a usage error: an unknown command or flag, a missing or extra argument, or",
+		"a malformed value (an email that isn't one, a password too short)",
+	}},
+}
+
+func renderExitCodes() string {
+	var b strings.Builder
+	b.WriteString("exit codes:\n")
+	for _, d := range exitCodeDocs {
+		fmt.Fprintf(&b, "  %d  %s\n", d.code, d.doc[0])
+		for _, line := range d.doc[1:] {
+			b.WriteString("     " + line + "\n")
+		}
+	}
+	return b.String()
+}
+
+var exitCodesHelp = renderExitCodes()
 
 var usage = renderUsage()
 

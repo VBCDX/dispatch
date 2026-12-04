@@ -10,6 +10,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,6 +47,55 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
+// heldListen is a listener a row has bound for serve to adopt. The port is
+// never free, so no other process on a shared runner can take it between the
+// choice and the bind; wasClosed is how a row proves serve shut it down
+// without dialing a port the register has just freed, where a neighbour can
+// bind and look like the server.
+type heldListen struct {
+	net.Listener
+	mu     sync.Mutex
+	closed bool
+}
+
+func (h *heldListen) Close() error {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	return h.Listener.Close()
+}
+
+func (h *heldListen) wasClosed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
+}
+
+// holdListen binds a loopback listener now and returns its address and the
+// listener, with serve set to adopt it instead of binding a fresh one. Use it
+// where serve is meant to start; freeAddr still fits a row that only needs an
+// address, or one that expects the bind to fail.
+// serial: swaps the package's listen.
+func holdListen(t *testing.T) (string, *heldListen) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := &heldListen{Listener: ln}
+	t.Cleanup(func() { held.Close() })
+	addr := ln.Addr().String()
+	old := listen
+	listen = func(network, address string) (net.Listener, error) {
+		if address != addr {
+			return old(network, address)
+		}
+		return held, nil
+	}
+	t.Cleanup(func() { listen = old })
+	return addr, held
+}
+
 // With AUTH_MODE=local, every OIDC_* variable is ignored, even when a
 // stranger's .env still carries an issuer and client settings: the server
 // boots, the bootstrap admin signs in, and the issuer is never contacted.
@@ -60,7 +110,7 @@ func TestLocalModeServesWithoutContactingAnIssuer(t *testing.T) {
 	}))
 	defer issuer.Close()
 
-	addr := freeAddr(t)
+	addr, _ := holdListen(t)
 	base := "http://" + addr
 	const email, password = "admin@example.com", "a throwaway bootstrap password"
 	t.Setenv("AUTH_MODE", "local")

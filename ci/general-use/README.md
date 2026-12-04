@@ -168,8 +168,10 @@ between its items (`[...].join("")`, `[...].concat()`, `"".join([...])`, `concat
 that is there only then is a hit. Strings that only stand next to each other (the items of
 a list, the arguments of a call, a list joined with a separator) are not joined and are not
 closed up. Only names are looked for, not options and not secrets, and only with the
-patterns that mean something outside prose. `ci/general-use/` itself is not checked: its
-patterns and samples are written that way on purpose. A test that asserts the product
+patterns that mean something outside prose. The gate's five shared files (`README.md`,
+`gate.mjs`, `scan.mjs`, `scan.test.mjs`, `verify-dir.mjs`) are not checked: their patterns
+and samples are written that way on purpose. Every other file under `ci/general-use/`, the
+repository's own lists included, is. A test that asserts the product
 refuses a denied word, and builds the word so, is allowed by its line in `allow.txt`.
 
 ## Exceptions
@@ -342,7 +344,7 @@ The code stops, whenever the base branch's `gate.mjs` runs on a pull request:
   the number of times the workflows name the gate (above);
 - a pull request whose own `ci/general-use/` the base branch's `verify-dir.mjs` refuses: a
   pinned file that does not match the list, a `SOURCE` that names another source than the
-  owning repository's URL, or one that says `canonical` where the CI names another
+  owning repository, or one that says `canonical` where the CI names another
   repository or none;
 - a file name, a ref or an argument made to look like a line of the log or a command to the
   CI runner: it is printed with its control characters escaped, and a path at the start of
@@ -370,8 +372,8 @@ its code does not run, or the code that runs is the one under change:
   trusted the same way.
 - A `SOURCE` whose tag and commit are not the owning repository's: a tag that does not
   exist there, a tag that was moved, or a commit of a fork, together with sums that match
-  the files. `verify-dir.mjs` checks, offline, that the URL is the owning repository's, the
-  tag is a release tag in form, the commit is a commit id in form, and the record is the
+  the files. `verify-dir.mjs` checks, offline, that the first line names the owning
+  repository, the tag is a release tag in form, the commit is a commit id in form, and the record is the
   local list. That the tag resolves to that commit in that repository needs the network:
   until a check does that, the reviewer of a copy does.
 - A pull request that changes this directory's own files and keeps them consistent: the
@@ -411,16 +413,20 @@ has the line `SOURCE is canonical, checked against GITHUB_REPOSITORY VBCDX/vbcdx
 In every other repository `SOURCE` is exactly this, line by line:
 
 ```
-https://github.com/VBCDX/vbcdx.git
+VBCDX/vbcdx
 <the release tag the files were copied at: vX.Y.Z, or vX.Y.Z-suffix>
 <the 40-hex commit id of that tag>
 
 <the lines of that commit's SHA256SUMS>
 ```
 
-The first line is the owning repository's URL (`CANONICAL_URL` in `verify-dir.mjs`), byte
-for byte: another host, another owner, another case, a trailing slash or a missing `.git`
-is another source, and is refused (status 1). The second line is a release tag in form,
+The first line is the owning repository as owner/name (`CANONICAL_REPOSITORY` in
+`verify-dir.mjs`), byte for byte, with no host: another owner or name, another case, a
+slash, a `.git`, a space or a host in front is another source, and is refused (status 1).
+The earlier first line, the URL `https://github.com/VBCDX/vbcdx.git` (`LEGACY_URL`), is still
+read, exactly, with a note: a copy whose base branch's `verify-dir.mjs` still asks for the URL
+takes the new files with that line first, and moves to the name in its next pull request.
+Every other spelling of the URL is refused. The second line is a release tag in form,
 the third a commit id in form; a `SOURCE` that is neither `canonical` nor these lines in
 this order (the earlier form that began with the commit id included) cannot be checked
 (status 2).
@@ -431,7 +437,8 @@ the commit will become. It names no tag, so it claims nothing about one; it is a
 tag in form, so a base whose `verify-dir.mjs` predates it still reads it. `verify-dir.mjs`
 refuses (status 1) a pin whose id is not the third line's, in full. That the commit is the
 owning repository's, and the files are that commit's, is for the reviewer of the copy to
-compare (`git archive <commit> ci/general-use`); the copy moves to the real tag once there
+compare (`git archive <commit> ci/general-use`, in the owning repository on the forge it is
+hosted on); the copy moves to the real tag once there
 is one.
 
 `verify-dir.mjs` refuses the directory (status 1) if a pinned file is missing or changed, if
@@ -448,7 +455,7 @@ unchanged, write `SOURCE`, and fix or allow-list what the new rules find, in one
 request (byte-identical files, never an edit in place):
 
 ```
-(cd ci/general-use && { echo https://github.com/VBCDX/vbcdx.git; echo <tag>; echo <commit>; echo; cat SHA256SUMS; } > SOURCE)
+(cd ci/general-use && { echo VBCDX/vbcdx; echo <tag>; echo <commit>; echo; cat SHA256SUMS; } > SOURCE)
 ```
 
 Different rules in two repositories then show as a `SHA256SUMS` mismatch, never as a silent
@@ -529,15 +536,24 @@ To change the rules in the owning repository: edit, then regenerate the list wit
   bytes for the names themselves, and its lines are not read for joins.
 - `assembled` reads one line, and only literals the line itself joins. A name built over
   several lines, from variables, with a template, or by a function is not found.
+- `assembled` skips the gate's five shared files by their paths, not by their content: a
+  pull request that edits one of them and regenerates `SHA256SUMS` can put a joined name
+  there that this class does not see. That is a change to the gate's own files (see *What
+  the code stops*), named in the log and reviewed as one; a name written out in full is still
+  found there by its own class.
 - On a push, the messages scanned are those the head adds to its first parent. Commits
   pushed together without a merge (several fast-forwarded commits) are covered by the pull
   request's scan, not by the push's.
 - A forge that merges with a merge commit, not a squash, writes the pull request's number
   inside the subject, not at its end: that subject is reported on the push.
-- `SOURCE` names the owning repository's URL, a tag (or a commit pin) and a commit. That
+- `SOURCE` names the owning repository, a tag (or a commit pin) and a commit. That
   the tag exists there and points at that commit, or that a pinned commit is the owning
   repository's, is not something an offline check can see: the reviewer of the copy checks
   it.
+- Until the copies have moved to the name, `verify-dir.mjs` also reads the earlier first
+  line, the URL `https://github.com/VBCDX/vbcdx.git`, exactly, with a note: it is how a copy
+  moves without its base branch's check refusing it. Every other spelling of it is refused.
+  A later change of the shared files stops reading it.
 - A workflow edit that keeps the gate's job, the text before `jobs:` and the counts passes
   with a notice: step (b) is a tripwire, and what such an edit does is for the forge's
   protection of the workflow path to review. An edit it cannot cut (no single `jobs:`

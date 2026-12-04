@@ -1,0 +1,122 @@
+# The classified coverage arms of the dispatch command's packages.
+#
+# Every statement the merged coverage profile reports with count 0 in a
+# package on the scope line below must have a row here. A row is one block of
+# the profile, at the position the gate prints it.
+#
+#   reachable             a test covers it; the proof names that test
+#   dead-by-construction  no value of the inputs can reach it; the proof
+#                         records the trigger attempt (the values tried and
+#                         what the call returned), and the arm is a deletion
+#   crash-path            only a failure the test environment cannot inject
+#                         reaches it; the proof records the trigger attempt
+#                         (the injection tried, and where it stopped)
+#
+# A classified row is owed work, not a licence: the attempt is written down so
+# the next reader can retry it rather than trust it.
+#
+# TestCoverageArms checks this file. Against the tree: every row names a real
+# file, a real block of the named function, and, for a reachable row, a test
+# that exists. Against a merged profile named in DISPATCH_COVER_ARMS_PROFILE:
+# a reachable row's block is covered, a dead-by-construction or crash-path
+# row's block is not, and no block of a package on the scope line is left
+# without a row. So a covered arm that loses its test, a claim the measurement
+# contradicts, a row whose lines moved, and an unclassified arm each fail
+# that test.
+#
+# scope: cmd/dispatch internal/agentauth internal/agentclient internal/auth internal/bus internal/messaging internal/vbcdx
+#
+# Columns, tab separated: package, file, block, func, statements, class, proof.
+package	file	block	func	statements	class	proof
+cmd/dispatch	cmd/dispatch/link.go	58.3,60.1	writeNew	2	reachable	cmd/dispatch::TestR2B11WriteNewReportsAWriteError
+cmd/dispatch	cmd/dispatch/link.go	62.3,64.1	writeNew	2	reachable	cmd/dispatch::TestWriteNewReportsASyncError
+cmd/dispatch	cmd/dispatch/main.go	137.3,138.1	serve	1	reachable	cmd/dispatch::TestR2B11ServeRefusesAStoreDirTheBusCannotCreate
+cmd/dispatch	cmd/dispatch/main.go	318.3,318.41	userCmd	1	reachable	cmd/dispatch::TestR2B11UserCreateRefusesMismatchedPasswords
+cmd/dispatch	cmd/dispatch/main.go	319.4,320.1	userCmd	1	reachable	cmd/dispatch::TestR2B11UserCreateRefusesMismatchedPasswords
+cmd/dispatch	cmd/dispatch/main.go	321.3,321.13	userCmd	1	reachable	cmd/dispatch::TestR2B11UserCreateReportsAReadError
+cmd/dispatch	cmd/dispatch/password.go	27.2,30.16	readPassword	4	reachable	cmd/dispatch::TestR2B11ReadPasswordPromptsOnATerminal
+cmd/dispatch	cmd/dispatch/password.go	31.3,32.1	readPassword	1	reachable	cmd/dispatch::TestR2B11ReadPasswordPromptsOnATerminal
+cmd/dispatch	cmd/dispatch/password.go	33.2,36.16	readPassword	4	reachable	cmd/dispatch::TestR2B11ReadPasswordPromptsOnATerminal
+cmd/dispatch	cmd/dispatch/password.go	37.3,38.1	readPassword	1	reachable	cmd/dispatch::TestR2B11ReadPasswordPromptsOnATerminal
+cmd/dispatch	cmd/dispatch/password.go	39.2,39.37	readPassword	1	reachable	cmd/dispatch::TestR2B11ReadPasswordPromptsOnATerminal
+cmd/dispatch	cmd/dispatch/password.go	40.3,41.1	readPassword	1	reachable	cmd/dispatch::TestR2B11ReadPasswordPromptsOnATerminal
+cmd/dispatch	cmd/dispatch/password.go	42.2,42.27	readPassword	1	reachable	cmd/dispatch::TestR2B11ReadPasswordPromptsOnATerminal
+internal/agentauth	internal/agentauth/cache.go	128.3,128.40	Get	1	reachable	internal/agentauth::TestR2B11GetReportsACancelledWait
+internal/agentauth	internal/agentauth/cache.go	149.5,150.1	fill	1	reachable	internal/agentauth::TestR2B11NegativeCacheAtItsLimitIsCleared
+internal/agentauth	internal/agentauth/cache.go	174.3,175.1	refresh	1	reachable	internal/agentauth::TestR2B11RefreshInstallsNothingForAPairThatIsGone,internal/agentauth::TestR2B11RefreshInstallsNothingAcrossAnInvalidation
+internal/agentauth	internal/agentauth/cache.go	180.3,180.44	refresh	1	reachable	internal/agentauth::TestR2B11RefreshKeepsTheOldAnswerWhenItsLoadFails
+internal/agentauth	internal/agentauth/cache.go	188.3,188.30	put	1	reachable	internal/agentauth::TestR2B11PutEvictsAtTheEntryLimit
+internal/agentauth	internal/agentauth/cache.go	189.4,190.9	put	2	reachable	internal/agentauth::TestR2B11PutEvictsAtTheEntryLimit
+internal/agentclient	internal/agentclient/client.go	57.38,57.95	Error	1	reachable	internal/agentclient::TestDialReportsARefusedHandshake
+internal/agentclient	internal/agentclient/client.go	82.3,83.1	Dial	1	reachable	internal/agentclient::TestDialRefusesAServerURLThatIsNotHTTP
+internal/agentclient	internal/agentclient/client.go	102.3,104.1	Dial	2	reachable	internal/agentclient::TestDialFailsWhenTheFirstFrameIsNotAFrame
+internal/agentclient	internal/agentclient/client.go	106.3,108.1	Dial	2	reachable	internal/agentclient::TestDialFailsWhenTheFirstFrameIsNotReady
+internal/agentclient	internal/agentclient/client.go	121.3,122.1	Next	1	reachable	internal/agentclient::TestNextReportsAFrameThatIsNotJSON
+internal/agentclient	internal/agentclient/client.go	129.3,130.1	write	1	reachable	internal/agentclient::TestWriteReportsAnUnencodableFrame
+internal/agentclient	internal/agentclient/client.go	148.34,148.90	Close	1	reachable	internal/agentclient::TestCloseClosesNormally
+internal/agentclient	internal/agentclient/client.go	176.2,176.133	dialError	1	reachable	internal/agentclient::TestDialRedactsAURLTheServerEchoesBack
+internal/agentclient	internal/agentclient/client.go	177.3,178.1	dialError	1	reachable	internal/agentclient::TestDialRedactsAURLTheServerEchoesBack
+internal/agentclient	internal/agentclient/client.go	179.2,179.12	dialError	1	reachable	internal/agentclient::TestDialKeepsAnErrorThatCarriesNoURL
+internal/auth	internal/auth/oidc.go	156.3,157.1	callback	1	reachable	internal/auth::TestOIDCCallbackReportsADiscoveryFailure
+internal/auth	internal/auth/oidc.go	171.3,172.1	callback	1	reachable	internal/auth::TestOIDCCallbackRejectsAFlowWithNoCode
+internal/auth	internal/auth/oidc.go	177.3,178.1	callback	1	reachable	internal/auth::TestOIDCCallbackReportsAFailedCodeExchange
+internal/auth	internal/auth/oidc.go	181.3,182.1	callback	1	reachable	internal/auth::TestOIDCCallbackRejectsATokenResponseWithoutAnIDToken
+internal/auth	internal/auth/oidc.go	199.3,200.1	callback	1	reachable	internal/auth::TestOIDCCallbackRejectsClaimsItCannotRead
+internal/auth	internal/auth/oidc.go	223.3,224.1	callback	1	reachable	internal/auth::TestOIDCCallbackFallsBackToPreferredUsername
+internal/auth	internal/auth/oidc.go	263.3,264.1	VerifyLogoutToken	1	dead-by-construction	the same payload already unmarshalled into the library's logout token, which reads events as a struct: tried events=5, "x" and [] (go-oidc rejects the payload first: cannot unmarshal number/string/array into logoutTokenJSON.events), events=null and {} (missing required event), and a string event value (taken by the covered not-a-JSON-object arm); the only values go-oidc accepts are an object or null, and both unmarshal into map[string]json.RawMessage, so this Claims error is unreachable and the arm is a deletion
+internal/auth	internal/auth/oidc.go	285.3,286.1	EndSessionURL	1	reachable	internal/auth::TestEndSessionURLIsEmptyWithoutAnEndpoint
+internal/auth	internal/auth/oidc.go	289.3,290.1	EndSessionURL	1	reachable	internal/auth::TestEndSessionURLIsEmptyForAnEndpointThatIsNotAURL
+internal/auth	internal/auth/oidc.go	80.3,81.1	ensure	1	reachable	internal/auth::TestOIDCDiscoveryFailureIsRetriedShortlyNotImmediately
+internal/auth	internal/auth/oidc.go	92.3,93.1	ensure	1	reachable	internal/auth::TestOIDCReportsADiscoveryDocumentItCannotRead
+internal/auth	internal/auth/password.go	68.3,69.1	VerifyPassword	1	reachable	internal/auth::TestVerifyPasswordRefusesAnOverlongCandidate
+internal/auth	internal/auth/password.go	81.3,82.1	VerifyPassword	1	reachable	internal/auth::TestVerifyPasswordRejectsUnreadableHashes
+internal/auth	internal/auth/password.go	94.3,95.1	VerifyPassword	1	reachable	internal/auth::TestVerifyPasswordRejectsUnreadableHashes
+internal/auth	internal/auth/ratelimit.go	171.4,172.1	makeRoom	1	reachable	internal/auth::TestLimiterAndBackoffDropExpiredKeysAtTheCap
+internal/auth	internal/auth/ratelimit.go	76.4,77.1	makeRoom	1	reachable	internal/auth::TestLimiterAndBackoffDropExpiredKeysAtTheCap
+internal/auth	internal/auth/seal.go	37.3,37.13	Seal	1	dead-by-construction	injected a failing crypto/rand.Reader and called Seal: crypto/rand.Read does not return the error, it fatals (fatal error: crypto/rand: failed to read random data ... injected reader failure, exit status 2), so no in-process run reaches the panic and the arm is a deletion
+internal/auth	internal/auth/seal.go	46.3,47.1	Open	1	reachable	internal/auth::TestOpenRejectsAMalformedSealedValue
+internal/bus	internal/bus/bus.go	88.3,89.1	Start	1	reachable	internal/bus::TestStartReportsAFailedServerConstructor
+internal/bus	internal/bus/bus.go	95.3,97.1	Start	2	reachable	cmd/dispatch::TestR2B11ServeRefusesAStoreDirTheBusCannotCreate
+internal/bus	internal/bus/bus.go	101.3,103.1	Start	2	reachable	internal/bus::TestStartStopsTheServerWhenTheConnectionFails
+internal/bus	internal/bus/bus.go	106.3,109.1	Start	3	reachable	internal/bus::TestStartClosesTheConnectionWhenJetStreamFails
+internal/messaging	internal/messaging/messaging.go	255.3,256.1	Publish	1	reachable	internal/messaging::TestPublishRejectsAnInvalidIDOrPayload
+internal/messaging	internal/messaging/messaging.go	259.3,260.1	Publish	1	reachable	internal/messaging::TestPublishRejectsAnInvalidIDOrPayload
+internal/messaging	internal/messaging/messaging.go	279.3,280.1	Lookup	1	reachable	internal/messaging::TestLookupRejectsAnInvalidID
+internal/messaging	internal/messaging/messaging.go	290.3,291.1	Lookup	1	reachable	internal/messaging::TestLookupReportsAStreamItCannotRead
+internal/messaging	internal/messaging/messaging.go	293.3,294.1	Lookup	1	reachable	internal/messaging::TestLookupReportsAMessageItCannotDecode
+internal/messaging	internal/messaging/messaging.go	332.3,333.1	History	1	reachable	internal/messaging::TestHistoryRejectsAnInvalidWorkspace
+internal/messaging	internal/messaging/messaging.go	358.4,359.1	History	1	reachable	internal/messaging::TestHistoryReportsAFetchThatFails
+internal/messaging	internal/messaging/messaging.go	365.5,366.1	History	1	reachable	internal/messaging::TestHistoryReportsAMessageWithoutMetadata
+internal/messaging	internal/messaging/messaging.go	369.5,370.1	History	1	reachable	internal/messaging::TestHistoryReportsAMessageItCannotDecode
+internal/messaging	internal/messaging/messaging.go	374.4,375.1	History	1	reachable	internal/messaging::TestHistoryReportsAFetchBatchError
+internal/messaging	internal/messaging/messaging.go	377.4,377.9	History	1	reachable	internal/messaging::TestHistoryStopsAtAnEmptyFetch
+internal/messaging	internal/messaging/messaging.go	460.3,461.1	Subscribe	1	reachable	internal/messaging::TestSubscribeRejectsAnInvalidMembershipOrWorkspace
+internal/messaging	internal/messaging/messaging.go	479.4,480.1	Subscribe	1	reachable	internal/messaging::TestSubscribeReportsAConsumerItCannotCreate
+internal/messaging	internal/messaging/messaging.go	483.3,483.62	Subscribe	1	reachable	internal/messaging::TestSubscribeReportsAConsumerItCannotLoad
+internal/messaging	internal/messaging/messaging.go	487.4,488.1	Subscribe	1	crash-path	the client only ever resets to the ack floor (seq 0), which resetStartingSeqLocked always allows; tried a consumer started at seq 100 (reset succeeded, feed From=100), a push consumer (refused earlier at load: nats: consumer is not a pull consumer) and a deleted stream (refused earlier at load); only a consumer closed between the load and the reset reaches this arm
+internal/messaging	internal/messaging/messaging.go	499.4,501.1	Subscribe	2	reachable	internal/messaging::TestSubscribeReportsAMessageWithoutMetadata
+internal/messaging	internal/messaging/messaging.go	525.3,525.62	Subscribe	1	reachable	internal/messaging::TestAgentConsumerReportsAClosedConnection
+internal/messaging	internal/messaging/messaging.go	528.3,529.1	Subscribe	1	reachable	internal/messaging::TestSubscribeReportsAConsumerItCannotConsume
+internal/messaging	internal/messaging/messaging.go	576.4,576.12	ackLoop	1	reachable	internal/messaging::TestAckLoopSkipsAnAckACumulativeOneAlreadyCovered
+internal/messaging	internal/messaging/messaging.go	582.4,583.12	ackLoop	2	reachable	internal/messaging::TestAckLoopReportsAFailedAckAndCarriesOn
+internal/messaging	internal/messaging/messaging.go	629.3,630.1	ackSkipped	1	reachable	internal/messaging::TestAckSkippedReportsAFailedAck
+internal/messaging	internal/messaging/messaging.go	648.3,648.157	Stop	1	reachable	internal/messaging::TestStopReportsAPullSubscriptionThatStaysOpen
+internal/messaging	internal/messaging/messaging.go	666.4,666.12	AckFloors	1	reachable	internal/messaging::TestAckFloorsSkipsAnInvalidMembershipID
+internal/messaging	internal/messaging/messaging.go	684.3,685.1	Watch	1	reachable	internal/messaging::TestWatchRejectsAnInvalidWorkspace
+internal/messaging	internal/messaging/messaging.go	688.3,689.1	Watch	1	reachable	internal/messaging::TestWatchReportsAnEventSubscriptionItCannotMake
+internal/messaging	internal/messaging/messaging.go	695.3,697.1	Watch	2	reachable	internal/messaging::TestWatchReportsAStreamItCannotRead
+internal/messaging	internal/messaging/messaging.go	701.4,702.1	Watch	1	reachable	internal/messaging::TestWatchReportsAMessageWithoutMetadata
+internal/messaging	internal/messaging/messaging.go	706.3,708.1	Watch	2	reachable	internal/messaging::TestWatchReportsAConsumerItCannotConsume
+internal/messaging	internal/messaging/messaging.go	740.4,742.1	RunArchiver	2	reachable	internal/messaging::TestArchiverReportsAMessageWithoutMetadata
+internal/messaging	internal/messaging/messaging.go	745.4,748.1	RunArchiver	3	reachable	internal/messaging::TestArchiverDropsAMessageItCannotDecode
+internal/messaging	internal/messaging/messaging.go	768.3,769.1	RunArchiver	1	reachable	internal/messaging::TestArchiverReportsAConsumerItCannotConsume
+internal/vbcdx	internal/vbcdx/link.go	81.3,82.1	ParseChain	1	reachable	internal/vbcdx::TestR2B11ParseChainRefusesACertificateItCannotParse
+internal/vbcdx	internal/vbcdx/link.go	127.4,127.70	ServerTLS	1	reachable	internal/vbcdx::TestR2B11ServerTLSRefusesACertificateWithNoClientAuthUse
+internal/vbcdx	internal/vbcdx/link.go	176.3,177.1	Fetch	1	reachable	internal/vbcdx::TestR2B11TheKeysClientReportsAFailureBeforeAnAnswer
+internal/vbcdx	internal/vbcdx/link.go	185.3,186.1	Fetch	1	reachable	internal/vbcdx::TestR2B11TheKeysClientReportsAFailureBeforeAnAnswer
+internal/vbcdx	internal/vbcdx/link.go	223.2,223.12	pathless	1	reachable	internal/vbcdx::TestR2B11PathlessKeepsAnErrorThatIsNotAPathError
+internal/vbcdx	internal/vbcdx/pointers.go	76.3,77.1	Offer	1	reachable	internal/vbcdx::TestR2B11ThePointerClientReportsAFailureBeforeAnAnswer
+internal/vbcdx	internal/vbcdx/pointers.go	88.3,89.1	Offer	1	reachable	internal/vbcdx::TestR2B11ThePointerClientReportsAFailureBeforeAnAnswer
+internal/vbcdx	internal/vbcdx/verifier.go	86.35,86.77	Error	1	reachable	internal/vbcdx::TestR2B11RefusalsReadAndAreRecognised
+internal/vbcdx	internal/vbcdx/verifier.go	278.3,279.1	Verify	1	reachable	internal/vbcdx::TestR2B11ASignatureThatIsNotBase64IsMalformed
+internal/vbcdx	internal/vbcdx/verifier.go	371.2,373.1	IsRefused	2	reachable	internal/vbcdx::TestR2B11RefusalsReadAndAreRecognised

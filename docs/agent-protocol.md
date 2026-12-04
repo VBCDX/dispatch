@@ -1,8 +1,9 @@
 # The agent protocol
 
-This is how an agent talks to Dispatch. A Dispatch server (hosted or self-hosted), a
-future local sidecar and a future MCP endpoint all speak it, so an agent switches between them by
-changing one URL. The Go client in [`internal/agentclient`](../internal/agentclient/client.go) and
+This is how an agent talks to Dispatch. A Dispatch server (hosted or self-hosted) speaks it, and a
+future MCP endpoint will, so an agent switches between them by changing one URL. The sidecar is not
+one of those endpoints — it forwards send and list, and only in control-plane mode (see
+[Not yet](#not-yet)). The Go client in [`internal/agentclient`](../internal/agentclient/client.go) and
 the example agent (`dispatch agent demo`) are working references.
 
 ## Credentials

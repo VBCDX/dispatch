@@ -210,7 +210,8 @@ func TestArchiverUpgradesItsConsumerToPerMessageSubjects(t *testing.T) {
 // after hands every unacked message to the new feed, none to the old one.
 func TestStopReleasesThePullSubscription(t *testing.T) {
 	h := newHub(t)
-	ctx := context.Background()
+	ctx, cancel := testCtx(t)
+	defer cancel()
 	for i := range 200 {
 		f, err := h.Subscribe(ctx, "wm_1", "ws_a", time.Now().Add(-time.Minute), Recipient{Kind: "agent", ID: "ag_1"}, func(uint64, []byte) {}, nil)
 		if err != nil {
@@ -222,5 +223,43 @@ func TestStopReleasesThePullSubscription(t *testing.T) {
 		default:
 			t.Fatalf("stop %d returned with the pull subscription still open", i+1)
 		}
+	}
+}
+
+// consumerReportBound is how long the agent consumer's error report may
+// take. The library calls the handler on its own goroutine and a closed
+// connection is reported locally, so this bounds a broken wiring, not a slow
+// server.
+const consumerReportBound = 30 * time.Second
+
+// A closed connection under a live feed is reported on the agent consumer's
+// error handler. Closing the bus delivers the library's closed status on the
+// consumer's own goroutine, and the handler hands the error to the feed,
+// which is what the test waits on: returning as soon as the close returns
+// would let that goroutine lose the race with the test binary exiting, which
+// is how this arm came out covered on some runs and uncovered on others.
+func TestAgentConsumerReportsAClosedConnection(t *testing.T) {
+	ctx, cancel := testCtx(t)
+	defer cancel()
+	b, err := bus.Start(ctx, bus.Options{StoreDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	h := NewHub(b, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f, err := h.Subscribe(ctx, "wm_1", "ws_a", time.Now().Add(-time.Minute), Recipient{Kind: "agent", ID: "ag_1"}, func(uint64, []byte) {}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Stop()
+	b.Close()
+	select {
+	case err := <-f.errs:
+		if err == nil {
+			t.Fatal("the agent consumer reported a nil error")
+		}
+		return
+	case <-time.After(consumerReportBound):
+		t.Fatal("the closed connection was never reported on the feed")
 	}
 }

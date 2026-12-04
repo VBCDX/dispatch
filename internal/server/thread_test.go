@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -227,5 +228,70 @@ func TestMessagesFromBeforePerMessageSubjectsStillRead(t *testing.T) {
 		}
 		dana := h.person("u_dana")
 		h.post(dana, relBase+"/messages", map[string]string{"body": "reply to legacy", "thread_id": m.ID}, http.StatusCreated)
+	})
+}
+
+// A reply's thread check reads the stream first and the archive only when
+// the stream missed the root, so a reply to a root published a moment ago
+// never waits for a query against the archive (the hot-path for the
+// stream-first change). This counts the archive lookup: zero for a root the
+// stream holds, one for a root only the archive has. A check that reads the
+// archive on every reply, even when the stream answered, fails here.
+func TestReplyToAStreamRootDoesNotReadTheArchive(t *testing.T) {
+	t.Parallel()
+	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
+		l := newLinkT(t, b)
+		h := l.h
+		ctx := context.Background()
+		dana := h.person("u_dana")
+		// The archive needs real rows for the orgs and workspaces it files
+		// messages under: the link's two.
+		for _, ws := range []string{cpWS, "ws_cpother106"} {
+			if err := h.st.EnsureLinkedWorkspace(ctx, cpOrg, ws, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var archiveReads atomic.Int32
+		storeLookup := h.srv.threadRoot
+		h.srv.threadRoot = func(ctx context.Context, orgID, workspaceID, id string) (store.ThreadRoot, bool, error) {
+			archiveReads.Add(1)
+			return storeLookup(ctx, orgID, workspaceID, id)
+		}
+		send := func(body, thread string) int {
+			return h.do(dana.c, http.MethodPost, relBase+"/messages",
+				map[string]string{"body": body, "thread_id": thread},
+				http.Header{csrfHeader: {dana.csrf}}).StatusCode
+		}
+
+		root, err := messaging.NewMessage("org_acme", relWS, messaging.Author{Kind: "user", ID: "u_dana", Label: "Dana"}, "root", nil, "", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := h.srv.hub.Publish(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		archiveReads.Store(0)
+		if got := send("reply to a root in the stream", root.ID); got != http.StatusCreated {
+			t.Errorf("reply to a root in the stream = %d, want %d", got, http.StatusCreated)
+		}
+		if n := archiveReads.Load(); n != 0 {
+			t.Errorf("a reply to a root the stream held read the archive %d times, want 0", n)
+		}
+
+		old := store.NewID("msg")
+		if _, err := h.st.ArchiveMessage(ctx, store.ArchivedMessage{
+			ID: old, OrgID: "org_acme", WorkspaceID: relWS, AuthorKind: "user", AuthorID: "u_dana",
+			Body: "old", CreatedAt: time.Now().Add(-30 * 24 * time.Hour), Trk: store.NewID("trk"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		archiveReads.Store(0)
+		if got := send("reply to a root only the archive holds", old); got != http.StatusCreated {
+			t.Errorf("reply to an archive-only root = %d, want %d", got, http.StatusCreated)
+		}
+		if n := archiveReads.Load(); n != 1 {
+			t.Errorf("a reply to a root only the archive held read the archive %d times, want 1", n)
+		}
 	})
 }

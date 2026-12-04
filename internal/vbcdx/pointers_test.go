@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -123,4 +124,36 @@ func TestPointerClient(t *testing.T) {
 	if _, err := c.Offer(ctx, offer); err == nil {
 		t.Fatal("a cancelled offer succeeded")
 	}
+}
+
+// Offer discards its json.Marshal error because there is no offer it can
+// refuse: every field of a PointerOffer, through the structs it holds, is a
+// string, a uint64 or an int. This test is why that stays true — a field of
+// any other type fails here, where the discarded error would otherwise come
+// back as an empty request body and a control-plane refusal that says nothing
+// about the offer.
+func TestPointerOfferOnlyCarriesTypesJSONAlwaysEncodes(t *testing.T) {
+	var walk func(path string, typ reflect.Type)
+	walk = func(path string, typ reflect.Type) {
+		t.Helper()
+		switch typ.Kind() {
+		case reflect.String, reflect.Uint64, reflect.Int:
+			return
+		case reflect.Struct:
+			for i := 0; i < typ.NumField(); i++ {
+				f := typ.Field(i)
+				// encoding/json omits an unexported field, so only an
+				// exported one can change the body.
+				if !f.IsExported() {
+					continue
+				}
+				walk(path+"."+f.Name, f.Type)
+			}
+			return
+		default:
+			t.Fatalf("%s is a %s, and Offer discards its marshal error only because every field is a string, a uint64 or an int. If a %s is always encodable, widen this test in the same change; if it is not, Offer has to return the error again.",
+				path, typ, typ)
+		}
+	}
+	walk("PointerOffer", reflect.TypeOf(PointerOffer{}))
 }

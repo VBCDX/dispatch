@@ -552,8 +552,8 @@ export function classesOf(line, classes = CLASSES, { source = true, binary = fal
 // stand next to each other (the items of a list, the arguments of a call) are not joined,
 // and are not closed up. Only names are looked for: the classes that are neither an
 // option's nor a secret's shape, and in them only the patterns that mean something outside
-// prose. This directory is not checked: its patterns and samples are written that way on
-// purpose.
+// prose. Only the gate's five shared files are not checked: their patterns and samples are
+// written that way on purpose.
 const PLUS_SEAM = /["'`]\s*\+\s*["'`]/g;
 const COMMA_SEAM = /["'`]\s*,\s*["'`]/g;
 const JOINED_LISTS = [
@@ -570,7 +570,13 @@ export function assembles(line) {
   const already = classesOf(line, NAME_CLASSES, { binary: true });
   return classesOf(closed, NAME_CLASSES, { binary: true }).some((id) => !already.includes(id));
 }
-const ASSEMBLED_EXEMPT = "ci/general-use/";
+// The files `assembled` does not read: the gate's five shared files (SHARED in verify-dir.mjs),
+// by their exact paths. Any other file under ci/general-use/, the repository's own lists
+// included, is read like every other file.
+export const ASSEMBLED_EXEMPT = Object.freeze([
+  "ci/general-use/README.md", "ci/general-use/gate.mjs", "ci/general-use/scan.mjs",
+  "ci/general-use/scan.test.mjs", "ci/general-use/verify-dir.mjs",
+]);
 
 /** [{ line, cls }] for a text: one row per line and class, 1-based line numbers. */
 export function scanText(text, classes = CLASSES, { source = true, path = undefined } = {}) {
@@ -831,7 +837,7 @@ export function scanRepo({ root, allowText = "", firstPartyText = "", extraFiles
       for (let i = 0; i < view.lines.length; i++) {
         const line = view.lines[i];
         for (const cls of classesOf(line, classes, { source, binary: view.binary, path: rel })) once(i + 1, cls, line);
-        if (!view.binary && !rel.startsWith(ASSEMBLED_EXEMPT) && assembles(line)) once(i + 1, ASSEMBLED, line);
+        if (!view.binary && !ASSEMBLED_EXEMPT.includes(rel) && assembles(line)) once(i + 1, ASSEMBLED, line);
         if (!checkFirstParty) continue;
         const named = fp.names.filter((nm) => line.includes(nm.text));
         if (named.length === 0) continue;

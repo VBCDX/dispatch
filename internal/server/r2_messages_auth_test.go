@@ -338,6 +338,7 @@ func TestR2b3LocalSignInErrors(t *testing.T) {
 		{"credential lookup fails (auth_handlers.go:141-145)", "ALTER TABLE identities RENAME TO identities_gone", 500, "internal", 0},
 		{"stored hash is unreadable (auth_handlers.go:155-157)", "UPDATE identities SET password_hash = 'garbage'", 401, "invalid_credentials", 0},
 		{"user read after the session fails (auth_handlers.go:181-186)", "ALTER TABLE users RENAME COLUMN created_at TO created_at_gone", 500, "internal", 1},
+		{"session write fails (auth_handlers.go:175-180)", "ALTER TABLE sessions RENAME COLUMN csrf_token TO csrf_token_gone", 500, "internal", 0},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -360,6 +361,25 @@ func TestR2b3LocalSignInErrors(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Stamping the user's last sign-in is a nicety, not part of authentication:
+// when the write fails, the sign-in still succeeds and the session is still
+// written (auth_handlers.go:195-201).
+func TestR2b3ASignInWhoseStampFailsStillSignsIn(t *testing.T) {
+	t.Parallel()
+	storetest.Run(t, func(t *testing.T, b storetest.Backend) {
+		h := newHarness(t, b, config.AuthLocal, nil)
+		u := h.createUser("stamp@example.com", "a long enough password")
+		h.exec("ALTER TABLE users RENAME COLUMN last_sign_in_at TO last_sign_in_at_gone")
+		res := h.login(h.client(), "stamp@example.com", "a long enough password")
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("sign-in with a failed last-sign-in stamp: %d: %s", res.StatusCode, readAll(t, res))
+		}
+		if n := r2b3Count(t, h, "SELECT COUNT(*) FROM sessions WHERE user_id = '"+u.ID+"'"); n != 1 {
+			t.Fatalf("%d session rows, want 1", n)
+		}
+	})
 }
 
 // With demo data on, a first sign-in whose join of the demo org fails still

@@ -67,10 +67,10 @@ func (id *Identity) NewPointerClient(control *url.URL) *PointerClient {
 // reply) or ErrRateLimited; a refused offer it did answer is an
 // OfferResult with Routed 0 and a Reason.
 func (p *PointerClient) Offer(ctx context.Context, o PointerOffer) (OfferResult, error) {
-	body, err := json.Marshal(o)
-	if err != nil {
-		return OfferResult{}, err
-	}
+	// Every field of a PointerOffer is a string, a uint64 or an int, which
+	// encoding/json always encodes: there is no offer it can refuse, so the
+	// error is discarded rather than returned (docs/coverage-arms.tsv).
+	body, _ := json.Marshal(o)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url, bytes.NewReader(body))
 	if err != nil {
 		return OfferResult{}, err

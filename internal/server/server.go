@@ -47,6 +47,12 @@ type Server struct {
 	log   *slog.Logger
 	web   fs.FS
 
+	// threadRoot is the archive lookup a reply's thread check falls back to
+	// when the stream missed the root. It is the store's own lookup; a test
+	// replaces it to count archive reads, which is how the stream-first rule
+	// is pinned (a reply to a root still in the stream must not read it).
+	threadRoot func(ctx context.Context, orgID, workspaceID, id string) (store.ThreadRoot, bool, error)
+
 	accountLimiter *auth.Limiter // keyed by account and client address
 	addressLimiter *auth.Limiter
 	accountBackoff *auth.Backoff
@@ -82,6 +88,7 @@ func New(cfg *config.Config, st *store.Store, b *bus.Bus, oidc *auth.OIDC, web f
 		agentFails:     auth.NewLimiter(agentFailLimit, agentFailWindow),
 		nodeID:         store.NewID("node"),
 	}
+	s.threadRoot = st.MessageThreadRoot
 	s.access = agentauth.NewMemory(st.LookupAgentAccess, func() time.Time { return s.now() })
 	if err := s.subscribeAccessChanges(); err != nil {
 		// Without it, revocations still apply within agentauth's refresh

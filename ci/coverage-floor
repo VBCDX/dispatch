@@ -9,16 +9,39 @@
 # 100 is the target.
 #
 # Every package the dispatch command compiles is listed: the import closure
-# of that command, not the release packaging, the console or this gate.
-92.0
-cmd/dispatch 95.2 421
-internal/agentauth 90.6 68
-internal/agentclient 81.5 53
-internal/auth 92.8 233
-internal/bus 56.0 23
+# of that command, not the release packaging or this gate. The console's
+# embed package (web/) is in that closure only as the glue that embeds the
+# built console assets, so it is floored at its measured low rather than at
+# 100 with the rest. It cannot be named in ci/coverage-exclusions instead:
+# every web/ line there belongs to the web gate and excludes nothing from
+# the Go profile (ci/covergate/main.go, readExclusions). Listed this way it
+# stays measured, and the gate prints the one statement it does not cover.
+# cmd/dispatch: 440 of 442 on three heads (low 99.548)
+# internal/agentauth: 75 of 75 on three heads (low 100.000)
+# internal/agentclient: 53 of 65 on two heads, 65 of 65 on the third (65/65 is the arms test landing, exact)
+# internal/auth: 249 of 251 on five runs at this denominator (low 99.203); the two dead-by-construction arms are the rest
+# internal/bus: 42 of 42 at this head, after the Start arms merge (low 100.000)
+# internal/messaging: 284 of 285 on five runs at this denominator (low 99.649; the fifth sample is job 36947's rerun of the same head); the one crash-path arm is the rest, and the agent consumer error handler is driven by TestAgentConsumerReportsAClosedConnection, which waits on the handler's own report instead of racing the test binary; the handler's report is one statement, which is why this denominator is one more than it was
+# internal/seed: 10 of 10 on three heads (low 100.000)
+# internal/server: 2031 of 2187 at the low (run 23606, 92.867); 2034-2035 of 2187 since; 2033 of 2186 was in the older sample, not its 2187 low
+# internal/store: 1909 of 2022 at the low, 1911 at the high, nine runs at this base (low 94.411)
+# internal/vbcdx: 228 of 228 at this head, after the Offer arm was deleted (low 100.000)
+# web: 3 of 4 at every head measured (low 75.000); the fourth is the panic(err)
+# after fs.Sub in Dist (web/embed.go:15-18), uncovered in every run so far, and
+# the embed directive is why: //go:embed all:dist fails the build when dist is
+# absent, so fs.Sub's error has no input a test can supply. Floored at the
+# measured low with a minimum, so the covered count and the ratio both hold.
+# total: 5950-5960 of 6261 on six runs at this denominator (low 95.033); the 95.0 floor needs 5948, so the margin at the low is 2 statements. The older 5946-5952 were of 6254, before the denominator grew by 7, and are history only
+95.0
+cmd/dispatch 99.5 440
+internal/agentauth 100 75
+internal/agentclient 100 65
+internal/auth 99.2 249
+internal/bus 100 42
 internal/config 100 125
-internal/messaging 86.6 246
-internal/seed 80.0 8
-internal/server 92.9 2020
-internal/store 91.3 1838
-internal/vbcdx 94.7 218
+internal/messaging 99.6 284
+internal/seed 100 10
+internal/server 92.8 2031
+internal/store 94.4 1909
+internal/vbcdx 100 228
+web 75.0 3

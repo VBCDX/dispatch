@@ -122,11 +122,11 @@ type linkCaller struct {
 	wsID   string
 }
 
-// auth verifies the assertion and the scope. It writes the refusal and
-// returns false when they fail.
-// verify checks the assertion and the caller's kind, the part every link
-// route shares. It writes the refusal and returns false when they fail.
-func (l *link) verify(w http.ResponseWriter, r *http.Request, op string) (vbcdx.Claims, bool) {
+// verifyAssertion checks the assertion, the part every link route shares. It
+// writes the refusal and returns false when it fails. It does not look at the
+// caller's kind: verify is the control plane's own routes, verifyMember a
+// caller acting in a workspace.
+func (l *link) verifyAssertion(w http.ResponseWriter, r *http.Request, op string) (vbcdx.Claims, bool) {
 	c, err := l.v.Verify(r.Context(), r.Header.Get(hdrAssertion), l.s.now().Unix(), l.refresh)
 	if err != nil {
 		reason := "invalid"
@@ -146,12 +146,43 @@ func (l *link) verify(w http.ResponseWriter, r *http.Request, op string) (vbcdx.
 			"the request carries no valid Vbcdx-Assertion (" + reason + ")"})
 		return vbcdx.Claims{}, false
 	}
+	return c, true
+}
+
+// verify checks the assertion and that the caller is a user. It is the gate for
+// the routes the control plane makes for itself (the org delivery pointer),
+// never for a workspace a caller acts in: those take authMember. It writes the
+// refusal and returns false when it fails.
+func (l *link) verify(w http.ResponseWriter, r *http.Request, op string) (vbcdx.Claims, bool) {
+	c, ok := l.verifyAssertion(w, r, op)
+	if !ok {
+		return vbcdx.Claims{}, false
+	}
 	if c.Kind != "user" {
-		// Agent identities arrive with the control plane's agent identities.
+		// The control plane's own operations stay a person's; an agent's
+		// workspace route is authMember's.
 		writeLinkErr(w, r, op, linkForbidden("kind"))
 		return vbcdx.Claims{}, false
 	}
 	return c, true
+}
+
+// verifyMember is the kind gate for a route a caller acts on in a workspace,
+// read or write: an assertion from a user, or from an agent whose claims the
+// control plane filled in. What it may then do is still the workspace claim's
+// (authorize's membership and linked checks), so admitting the kind here is
+// never wider than the control plane's claim.
+func (l *link) verifyMember(w http.ResponseWriter, r *http.Request, op string) (vbcdx.Claims, bool) {
+	c, ok := l.verifyAssertion(w, r, op)
+	if !ok {
+		return vbcdx.Claims{}, false
+	}
+	switch c.Kind {
+	case "user", "agent":
+		return c, true
+	}
+	writeLinkErr(w, r, op, linkForbidden("kind"))
+	return vbcdx.Claims{}, false
 }
 
 // authOrg is auth for an org-scoped route: the assertion, and the caller a
@@ -172,11 +203,21 @@ func (l *link) authOrg(w http.ResponseWriter, r *http.Request, op string) (linkC
 	return linkCaller{claims: c, orgID: c.Org.ID}, true
 }
 
-func (l *link) auth(w http.ResponseWriter, r *http.Request, op string) (linkCaller, bool) {
-	c, ok := l.verify(w, r, op)
+// authMember is the gate for a workspace route, read or write: the assertion,
+// then a kind that may act in a workspace. An agent that got this far still
+// needs a workspace role and a linked workspace, from authorize, like a user.
+func (l *link) authMember(w http.ResponseWriter, r *http.Request, op string) (linkCaller, bool) {
+	c, ok := l.verifyMember(w, r, op)
 	if !ok {
 		return linkCaller{}, false
 	}
+	return l.authorize(w, r, op, c)
+}
+
+// authorize applies the workspace scope every link write and read shares: the
+// workspace claim is present, the caller is a member of it, its ids are valid
+// and the workspace is linked.
+func (l *link) authorize(w http.ResponseWriter, r *http.Request, op string, c vbcdx.Claims) (linkCaller, bool) {
 	switch {
 	case c.Org == nil || c.Ws == nil:
 		writeLinkErr(w, r, op, linkForbidden("scope"))
@@ -204,7 +245,7 @@ func (l *link) auth(w http.ResponseWriter, r *http.Request, op string) (linkCall
 
 // POST …/messages: {body, thread_id?, payload?} → 201, data {message, seq}.
 func (l *link) send(w http.ResponseWriter, r *http.Request) {
-	c, ok := l.auth(w, r, opSend)
+	c, ok := l.authMember(w, r, opSend)
 	if !ok {
 		return
 	}
@@ -213,8 +254,10 @@ func (l *link) send(w http.ResponseWriter, r *http.Request) {
 		writeLinkErr(w, r, opSend, linkUsage(err.Error()))
 		return
 	}
-	// Claims carry no display name yet: the label is the user id.
-	author := messaging.Author{Kind: "user", ID: c.claims.Sub, Label: c.claims.Sub}
+	// Claims carry no display name yet: the label is the caller's id. The
+	// author is the caller as the control plane asserted it - an agent's
+	// message is an agent's, never a person's row.
+	author := messaging.Author{Kind: c.claims.Kind, ID: c.claims.Sub, Label: c.claims.Sub}
 	m, err := newSend(c.orgID, c.wsID, author, in, l.s.now())
 	if err != nil {
 		writeLinkErr(w, r, opSend, linkUsage(err.Error()))
@@ -314,7 +357,7 @@ func checkAfter(in listIn) error {
 // asks for one message, and one the caller may not read is the same 404
 // as one that doesn't exist.
 func (l *link) list(w http.ResponseWriter, r *http.Request) {
-	c, ok := l.auth(w, r, opList)
+	c, ok := l.authMember(w, r, opList)
 	if !ok {
 		return
 	}

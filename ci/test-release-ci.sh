@@ -246,9 +246,21 @@ body = text[text.index("\njobs:\n"):]
 jobs = re.findall(r"\n  ([A-Za-z0-9_-]+):\n(.*?)(?=\n  [A-Za-z0-9_-]+:\n|\Z)", body, re.S)
 names = [n for n, _ in jobs]
 assert {"go", "benchmark", "web", "release"} <= set(names), names
+# A job filter changes which jobs a tag run reaches, so the reachable set is named here; adding a
+# filter to a tag-reachable job must be a deliberate edit of this table. A v* tag reaches every job
+# except the PR-time release, whose filter is the complement of release-tag's.
+TAG_REACHABLE = {"go", "general-use", "benchmark", "web", "docker", "compose", "release-tag"}
+assert set(names) - TAG_REACHABLE == {"release"}, set(names) - TAG_REACHABLE
+filters = {name: re.findall(r"^    if: *(.*?) *$", job, re.M) for name, job in jobs}
+pr_only = "${{ github.event_name != 'pull_request' }}"
+assert filters["benchmark"] == [pr_only], filters["benchmark"]
+assert filters["docker"] == [pr_only], filters["docker"]
+assert filters["compose"] == [pr_only], filters["compose"]
+assert filters["release"] == ["${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}"], filters["release"]
+assert filters["release-tag"] == ["${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}"], filters["release-tag"]
+assert not any(filters[n] for n in TAG_REACHABLE - {"benchmark", "docker", "compose", "release-tag"}), \
+    {n: filters[n] for n in TAG_REACHABLE}
 for name, job in jobs:
-    # An event filter would change which jobs a tag run reaches: then this check must change too.
-    assert not re.search(r"^    if:", job, re.M), f"{name}: a job-level if: (update this check)"
     for step in re.split(r"\n(?=      - )", job):
         caches = re.findall(r"^          cache: *(.*?) *$", step, re.M)
         assert len(caches) <= 1, f"{name}: a step with {len(caches)} cache: keys"

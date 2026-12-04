@@ -105,8 +105,8 @@ func newLogger(level string) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }
 
-// listen is net.Listen; a test swaps in a listener whose Accept fails, which
-// is how serve's early return on a failed Serve is reached in-process.
+// listen is net.Listen; a test swaps in a listener whose Accept fails (to reach
+// serve's early return) or one it has already bound (so its port is never free).
 var listen = net.Listen
 
 func serve(ctx context.Context) error {
@@ -214,7 +214,7 @@ func startLink(ctx context.Context, lc *config.Link, srv *server.Server, errc ch
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
-	ln, err := net.Listen("tcp", lc.Addr)
+	ln, err := listen("tcp", lc.Addr)
 	if err != nil {
 		return nil, err
 	}

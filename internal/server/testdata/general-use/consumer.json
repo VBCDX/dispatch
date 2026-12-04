@@ -1,0 +1,17 @@
+{
+  "consumer": "Example Freight",
+  "workspace": "Support triage",
+  "agent": "parcel-desk",
+  "root": {
+    "body": "A parcel is missing its delivery address.",
+    "payload": {"ticket": "parcel-1", "priority": 2}
+  },
+  "reply": {
+    "body": "The address is confirmed and the parcel goes out today.",
+    "payload": {"ticket": "parcel-1", "resolved": true}
+  },
+  "http": {
+    "body": "Any news on parcel 1?",
+    "payload": {"ticket": "parcel-1", "channel": "email"}
+  }
+}
